@@ -442,6 +442,14 @@ func (f *Foreman) SubmitResult(ctx context.Context, in v1.SubmitResultInput) (v1
 	}
 	hash := payloadHash(in)
 
+	// The generation fence, the required outputs and the workflow's
+	// semantic checks run before the write transaction: they read the
+	// catalog, Git objects and run files, which must never happen inside a
+	// SQLite transaction.
+	if err := f.submitPreflight(ctx, in); err != nil {
+		return v1.SubmitResultOutput{}, err
+	}
+
 	var out v1.SubmitResultOutput
 	err := mutate(f, ctx, in.RequestID, hash, &out, func(tx *runstore.Tx) error {
 		run, def, err := f.loadActiveRun(tx, in.RunID)
@@ -879,6 +887,7 @@ func (f *Foreman) AckWrite(ctx context.Context, in v1.AckWriteInput) (v1.AckWrit
 	hash := payloadHash(in)
 	var out v1.AckWriteOutput
 	proposalRef := ""
+	runID := ""
 	err := mutate(f, ctx, in.RequestID, hash, &out, func(tx *runstore.Tx) error {
 		write, werr := tx.GetPendingWrite(in.OperationID)
 		if werr != nil {
@@ -907,6 +916,7 @@ func (f *Foreman) AckWrite(ctx context.Context, in v1.AckWriteInput) (v1.AckWrit
 			return err
 		}
 		proposalRef = write.ProposalRef
+		runID = write.RunID
 		result := v1.AckWriteOutput{
 			OperationID: write.ID, Status: "acknowledged", Reconciled: true,
 			CanonicalCommit: confirmCommit,
@@ -924,6 +934,11 @@ func (f *Foreman) AckWrite(ctx context.Context, in v1.AckWriteInput) (v1.AckWrit
 				f.log("proposal cleanup failed", derr.Error())
 			}
 		}
+	}
+	// A finished run whose publications are all acknowledged no longer owes
+	// its temporary files.
+	if runID != "" {
+		f.cleanupRunDirIfIdle(runID)
 	}
 	return out, nil
 }
@@ -956,8 +971,12 @@ func mutate[T any](f *Foreman, ctx context.Context, requestID, hash string, out 
 			}
 			return fn(tx)
 		})
-		if errors.Is(err, errReceiptRace) && attempt < 3 {
-			continue // a concurrent identical request won; observe its receipt
+		if errors.Is(err, errReceiptRace) && attempt < 8 {
+			// A concurrent identical request won; observe its receipt. The
+			// winner's transaction commits in milliseconds, so a bounded
+			// backoff absorbs contention without changing semantics.
+			time.Sleep(time.Duration(10*(attempt+1)) * time.Millisecond)
+			continue
 		}
 		if err != nil {
 			return err
@@ -1097,6 +1116,35 @@ func (f *Foreman) cleanupRunDir(runID string) {
 		}
 		if len(writes) > 0 {
 			return nil // publication still owes an acknowledgment
+		}
+		_ = os.RemoveAll(f.repo.RunDir(runID))
+		return nil
+	})
+}
+
+// cleanupRunDirIfIdle removes the temporary files of a finished run once no
+// publication of that run is pending anymore. Acknowledgments run it after
+// the last pending write of a completed run is confirmed on the canonical
+// branch.
+func (f *Foreman) cleanupRunDirIfIdle(runID string) {
+	store, err := f.Store()
+	if err != nil {
+		return
+	}
+	_ = store.Transaction(context.Background(), func(tx *runstore.Tx) error {
+		run, rerr := tx.GetRun(runID)
+		if rerr != nil {
+			return rerr
+		}
+		if run.Status != string(v1.RunCompleted) && run.Status != string(v1.RunCancelled) {
+			return nil
+		}
+		writes, werr := tx.ListPendingWrites(runID, "", false)
+		if werr != nil {
+			return werr
+		}
+		if len(writes) > 0 {
+			return nil
 		}
 		_ = os.RemoveAll(f.repo.RunDir(runID))
 		return nil

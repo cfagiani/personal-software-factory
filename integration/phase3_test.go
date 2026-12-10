@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -14,6 +15,21 @@ import (
 	v1 "github.com/cfagiani/personal-software-factory/contracts/v1"
 	"github.com/cfagiani/personal-software-factory/internal/testutil"
 )
+
+// specifySeed publishes a fully-specified revision of the F-new-seed fixture
+// with one acceptance criterion, so the feature line can advance it.
+func specifySeed(t *testing.T, root string) {
+	t.Helper()
+	rel := filepath.Join("factory", "features", "F-new-seed.md")
+	data, err := os.ReadFile(filepath.Join(root, rel))
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	body := strings.Replace(string(data), "status: draft", "status: fully-specified", 1)
+	body += "\n## Acceptance criteria\n\nAC-1: the seed behaves as specified.\n"
+	testutil.WriteFile(t, root, rel, body)
+	testutil.CommitAll(t, root, "specify F-new-seed")
+}
 
 // startOutcome carries one concurrent start_run result back to the main
 // test goroutine without any t.Fatalf inside the worker.
@@ -304,6 +320,7 @@ func TestPhase3Gate_ConcurrentStartProducesOneRun(t *testing.T) {
 // tool surface: a superseded generation can neither claim nor submit.
 func TestPhase3Gate_StaleClaimFails(t *testing.T) {
 	root := seedCatalogRepo(t)
+	specifySeed(t, root)
 	bin := testutil.BuildFactoryMCP(t)
 	server := startRawServer(t, bin, root)
 
@@ -367,6 +384,7 @@ func TestPhase3Gate_StaleClaimFails(t *testing.T) {
 // checkpoint, step state and claims all survive.
 func TestPhase3Gate_KillRestartResume(t *testing.T) {
 	root := seedCatalogRepo(t)
+	specifySeed(t, root)
 	bin := testutil.BuildFactoryMCP(t)
 
 	// First process: start, claim, checkpoint — then die.

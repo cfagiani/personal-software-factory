@@ -32,6 +32,7 @@ const (
 	ToolListFeatures       = "list_features"
 	ToolGetRecord          = "get_record"
 	ToolSearchMemory       = "search_memory"
+	ToolGetContext         = "get_context"
 	ToolStartRun           = "start_run"
 	ToolFindRuns           = "find_runs"
 	ToolGetRun             = "get_run"
@@ -182,6 +183,10 @@ func registerRunTools(server *sdk.Server, svc *Services) {
 	bindRun(server, svc, ToolGetRun, "Get one run in full: pinned revisions, step states, checkpoint, blockers and outstanding writes.",
 		func(ctx context.Context, fm *foreman.Foreman, in v1.GetRunInput) (v1.GetRunOutput, error) {
 			return fm.GetRun(ctx, in)
+		})
+	bindRun(server, svc, ToolGetContext, "Assemble the durable context for features or a run: pinned revisions, architecture documents, components, standards, decisions, accepted changes and candidate features with match reasons.",
+		func(ctx context.Context, fm *foreman.Foreman, in v1.GetContextInput) (v1.GetContextOutput, error) {
+			return fm.GetContext(ctx, in)
 		})
 	bindRun(server, svc, ToolClaimStep, "Claim or renew the current step of a run. Generation 0 claims afresh; a positive generation renews and fails with STALE_CLAIM when stale.",
 		func(ctx context.Context, fm *foreman.Foreman, in v1.ClaimStepInput) (v1.ClaimStepOutput, error) {

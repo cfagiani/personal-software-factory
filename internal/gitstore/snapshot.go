@@ -39,6 +39,23 @@ func (r *Repo) ResolveCommit(ctx context.Context, ref string) (string, error) {
 	return sha, nil
 }
 
+// IsAncestor reports whether the ancestor commit is reachable from the
+// descendant ref, for example whether a verified commit reached the
+// canonical branch.
+func (r *Repo) IsAncestor(ctx context.Context, ancestor, descendant string) (bool, error) {
+	cmd := exec.CommandContext(ctx, "git", "merge-base", "--is-ancestor", ancestor, descendant)
+	cmd.Dir = r.WorktreeRoot
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		// Exit status 1 means "not an ancestor"; other failures are real.
+		if ee, ok := err.(*exec.ExitError); ok && ee.ExitCode() == 1 {
+			return false, nil
+		}
+		return false, fmt.Errorf("merge-base %s %s: %w: %s", ancestor, descendant, err, out)
+	}
+	return true, nil
+}
+
 // HeadCommit returns the full SHA of HEAD, or "" in a repository without
 // commits.
 func (r *Repo) HeadCommit(ctx context.Context) string {

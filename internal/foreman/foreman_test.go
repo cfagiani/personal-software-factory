@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	v1 "github.com/cfagiani/personal-software-factory/contracts/v1"
@@ -20,6 +21,9 @@ const projectYAML = `schema_version: 1
 project_id: 3f1a9c2e-8b4d-4e6a-9c1d-2a5e7f0b1c3d
 canonical_branch: main
 `
+
+// fixtureProjectID matches the project_id of projectYAML.
+const fixtureProjectID = "3f1a9c2e-8b4d-4e6a-9c1d-2a5e7f0b1c3d"
 
 // newForemanRepo builds a temporary repository with the catalog fixture and
 // a Foreman over it.
@@ -82,6 +86,21 @@ func startFeatureRun(t *testing.T, fm *foreman.Foreman, requestID string, featur
 		t.Fatalf("start run: %v", err)
 	}
 	return out
+}
+
+// specifyFeature publishes a fully-specified revision of a draft fixture
+// feature with one acceptance criterion, so the feature line can advance it.
+func specifyFeature(t *testing.T, root, featureID string) {
+	t.Helper()
+	rel := filepath.Join("factory", "features", featureID+".md")
+	data, err := os.ReadFile(filepath.Join(root, rel))
+	if err != nil {
+		t.Fatalf("read fixture %s: %v", featureID, err)
+	}
+	body := strings.Replace(string(data), "status: draft", "status: fully-specified", 1)
+	body += "\n## Acceptance criteria\n\nAC-1: " + featureID + " behaves as specified.\n"
+	testutil.WriteFile(t, root, rel, body)
+	testutil.CommitAll(t, root, "specify "+featureID)
 }
 
 // implOutputs returns the required outputs for one feature-implementation
@@ -284,8 +303,9 @@ func TestClaimStepGenerationFencing(t *testing.T) {
 }
 
 func TestSubmitResultValidatesOutputsAndAdvances(t *testing.T) {
-	_, fm := newForemanRepo(t)
+	root, fm := newForemanRepo(t)
 	ctx := context.Background()
+	specifyFeature(t, root, "F-new-seed")
 	run := startFeatureRun(t, fm, "req-submit", "F-new-seed")
 	if _, err := fm.ClaimStep(ctx, v1.ClaimStepInput{RunID: run.RunID, StepID: "define", RequestID: "claim-1"}); err != nil {
 		t.Fatal(err)
@@ -445,6 +465,7 @@ func TestCheckpointStoresStateAndFiles(t *testing.T) {
 func TestRunCompletesReleasesClaimsAndCleans(t *testing.T) {
 	root, fm := newForemanRepo(t)
 	ctx := context.Background()
+	specifyFeature(t, root, "F-new-seed")
 	run := startFeatureRun(t, fm, "req-full", "F-new-seed")
 
 	// Create the run directory so cleanup has something to remove.
@@ -452,25 +473,94 @@ func TestRunCompletesReleasesClaimsAndCleans(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(repo.RunDir(run.RunID), 0o755); err != nil {
+	runDir := repo.RunDir(run.RunID)
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// One real commit anchors the plan, the checkpoint and the verification.
+	sha := testutil.HeadSHA(t, root)
 
-	for i, step := range []string{"define", "plan", "implement", "verify", "close"} {
-		claim, err := fm.ClaimStep(ctx, v1.ClaimStepInput{RunID: run.RunID, StepID: step, RequestID: "claim-" + step})
-		if err != nil {
-			t.Fatalf("claim %s: %v", step, err)
-		}
-		out, err := fm.SubmitResult(ctx, v1.SubmitResultInput{
-			RunID: run.RunID, StepID: step, Generation: claim.Generation,
-			Outputs: implOutputs(step), RequestID: "submit-" + step,
+	claimAndSubmit := func(stepID string, outputs map[string]any) v1.SubmitResultOutput {
+		t.Helper()
+		claim, err := fm.ClaimStep(ctx, v1.ClaimStepInput{
+			RunID: run.RunID, StepID: stepID, RequestID: "claim-" + stepID,
 		})
 		if err != nil {
-			t.Fatalf("submit %s: %v", step, err)
+			t.Fatalf("claim %s: %v", stepID, err)
 		}
-		if i < 4 && (out.NextStep == nil || out.NextStep.StepID == "") {
-			t.Fatalf("step %s did not advance: %+v", step, out)
+		out, err := fm.SubmitResult(ctx, v1.SubmitResultInput{
+			RunID: run.RunID, StepID: stepID, Generation: claim.Generation,
+			Outputs: outputs, RequestID: "submit-" + stepID,
+		})
+		if err != nil {
+			t.Fatalf("submit %s: %v", stepID, err)
 		}
+		return out
+	}
+
+	out := claimAndSubmit("define", implOutputs("define"))
+	if out.NextStep == nil || out.NextStep.StepID != "plan" {
+		t.Fatalf("define did not advance: %+v", out)
+	}
+
+	// The plan is registered with a checkpoint pinned to the real commit.
+	testutil.WriteFile(t, runDir, "plan.md", "# Plan\n- AC-1 → export usage dashboard test\n")
+	claim, err := fm.ClaimStep(ctx, v1.ClaimStepInput{
+		RunID: run.RunID, StepID: "plan", RequestID: "claim-plan",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fm.SaveCheckpoint(ctx, v1.SaveCheckpointInput{
+		RunID: run.RunID, Generation: claim.Generation,
+		Branch: "feature/seed", BaseSHA: sha, WorkingSHA: sha,
+		NextAction: "implement the plan",
+		Files:      []v1.CheckpointFile{{Path: filepath.Join(runDir, "plan.md"), Kind: "plan"}},
+		RequestID:  "cp-plan",
+	}); err != nil {
+		t.Fatalf("checkpoint: %v", err)
+	}
+	out, err = fm.SubmitResult(ctx, v1.SubmitResultInput{
+		RunID: run.RunID, StepID: "plan", Generation: claim.Generation,
+		Outputs: map[string]any{
+			"plan_digest": "abc123", "spec_revision": 1, "canonical_commit": sha,
+		},
+		RequestID: "submit-plan",
+	})
+	if err != nil {
+		t.Fatalf("submit plan: %v", err)
+	}
+	if out.NextStep == nil || out.NextStep.StepID != "implement" {
+		t.Fatalf("plan did not advance: %+v", out)
+	}
+
+	out = claimAndSubmit("implement", map[string]any{"working_sha": sha, "test_summary": "all green"})
+	if out.NextStep == nil || out.NextStep.StepID != "verify" {
+		t.Fatalf("implement did not advance: %+v", out)
+	}
+
+	out = claimAndSubmit("verify", map[string]any{
+		"verified_commit": sha,
+		"criteria_results": []any{
+			map[string]any{"criterion_id": "AC-1", "outcome": "pass"},
+		},
+	})
+	if out.NextStep == nil || out.NextStep.StepID != "close" {
+		t.Fatalf("verify did not advance: %+v", out)
+	}
+
+	// The delivery publication is recorded before the closeout submits.
+	opID, err := fm.RecordPendingWrite(ctx, run.RunID, fixtureProjectID, "delivery",
+		"refs/factory/proposal/CH-999", []string{"factory/deliveries/CH-999.json"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out = claimAndSubmit("close", map[string]any{
+		"delivery_change_id": "CH-999", "implemented_revision": 1,
+		"publication_operation_id": opID,
+	})
+	if out.RunStatus != v1.RunCompleted {
+		t.Fatalf("close did not complete the run: %+v", out)
 	}
 
 	full, err := fm.GetRun(ctx, v1.GetRunInput{RunID: run.RunID})
@@ -495,9 +585,21 @@ func TestRunCompletesReleasesClaimsAndCleans(t *testing.T) {
 		t.Error("expected a new run after completion")
 	}
 
-	// The temporary run directory is gone.
-	if _, err := os.Stat(repo.RunDir(run.RunID)); !os.IsNotExist(err) {
-		t.Errorf("run directory survived completion: %v", err)
+	// The run directory survives while the delivery publication is pending.
+	if _, err := os.Stat(runDir); err != nil {
+		t.Errorf("run directory removed while a publication is pending: %v", err)
+	}
+
+	// The delivery lands on the canonical branch carrying the operation id;
+	// the acknowledgment then releases the temporary files.
+	testutil.WriteFile(t, root, filepath.Join("factory", "deliveries", "CH-999.json"),
+		`{"schema_version":1,"change_id":"CH-999"}`)
+	testutil.CommitAll(t, root, "deliver CH-999\n\noperation-id: "+opID)
+	if _, err := fm.AckWrite(ctx, v1.AckWriteInput{OperationID: opID, RequestID: "ack-1"}); err != nil {
+		t.Fatalf("ack: %v", err)
+	}
+	if _, err := os.Stat(runDir); !os.IsNotExist(err) {
+		t.Errorf("run directory survived the acknowledgment: %v", err)
 	}
 }
 
@@ -560,6 +662,74 @@ func TestPendingWriteLedgerAndAck(t *testing.T) {
 	}
 	if len(list.Writes) != 0 {
 		t.Errorf("acknowledged entry still pending: %+v", list.Writes)
+	}
+}
+
+func TestGetContextAssemblesRunContext(t *testing.T) {
+	root, fm := newForemanRepo(t)
+	ctx := context.Background()
+
+	// Whole-catalog context: every feature plus the grouped artifacts.
+	out, err := fm.GetContext(ctx, v1.GetContextInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.ProjectID != fixtureProjectID || out.View != string(v1.ViewCanonical) {
+		t.Errorf("context header wrong: %+v", out)
+	}
+	if out.Commit == "" || out.SourceRef != "main" {
+		t.Errorf("context source wrong: %+v", out)
+	}
+	if len(out.Features) != 4 {
+		t.Errorf("features = %d, want 4", len(out.Features))
+	}
+	if len(out.Architecture) != 2 || len(out.Components) != 2 || len(out.Standards) != 1 ||
+		len(out.Decisions) != 1 || len(out.Changes) != 1 {
+		t.Errorf("documents missing: %+v", out)
+	}
+	for _, doc := range append(out.Architecture, out.Components...) {
+		if doc.Digest == "" {
+			t.Errorf("document %s has no digest", doc.Path)
+		}
+	}
+	if len(out.Candidates) == 0 {
+		t.Error("no candidates discovered")
+	}
+
+	// Narrowing to one feature keeps only that feature and its neighbours.
+	narrow, err := fm.GetContext(ctx, v1.GetContextInput{FeatureIDs: []string{"F-job-queue"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(narrow.Features) != 1 || narrow.Features[0].ID != "F-job-queue" {
+		t.Errorf("feature scope wrong: %+v", narrow.Features)
+	}
+
+	// Run-scoped context pins the spec revision and narrows to the run.
+	specifyFeature(t, root, "F-new-seed")
+	run := startFeatureRun(t, fm, "req-ctx", "F-export-cancel")
+	runCtx, err := fm.GetContext(ctx, v1.GetContextInput{RunID: run.RunID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runCtx.RunID != run.RunID {
+		t.Errorf("run id lost: %+v", runCtx)
+	}
+	if runCtx.PinnedRevisions["F-export-cancel"] != 3 {
+		t.Errorf("pinned revision lost: %+v", runCtx.PinnedRevisions)
+	}
+	if len(runCtx.Features) != 1 || runCtx.Features[0].ID != "F-export-cancel" {
+		t.Errorf("run feature scope wrong: %+v", runCtx.Features)
+	}
+	if runCtx.UnresolvedClassifications != 0 {
+		t.Errorf("fresh run has unresolved classifications: %d", runCtx.UnresolvedClassifications)
+	}
+
+	// A mismatched project is rejected.
+	_, err = fm.GetContext(ctx, v1.GetContextInput{ProjectID: "other-project"})
+	var de *v1.Error
+	if !errors.As(err, &de) || de.Code != v1.CodeInvalidRequest {
+		t.Errorf("expected INVALID_REQUEST for foreign project, got %v", err)
 	}
 }
 

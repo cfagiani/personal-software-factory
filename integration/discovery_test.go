@@ -1,95 +1,26 @@
-// Package integration holds the phase gate tests from the implementation
-// plan. Each test builds or reuses real temporary Git repositories and
-// linked worktrees; only the transport tests launch MCP subprocesses.
 package integration
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
-
 	v1 "github.com/cfagiani/personal-software-factory/contracts/v1"
 	"github.com/cfagiani/personal-software-factory/internal/testutil"
 )
 
-const projectYAML = `schema_version: 1
-project_id: 3f1a9c2e-8b4d-4e6a-9c1d-2a5e7f0b1c3d
-canonical_branch: main
-`
-
-// seedProject writes factory/project.yaml and commits it on main.
-func seedProject(t *testing.T, root string) {
-	t.Helper()
-	testutil.WriteFile(t, root, "factory/project.yaml", projectYAML)
-	testutil.CommitAll(t, root, "configure factory project")
-}
-
-// serverEnv returns a hermetic environment for launched server processes.
-func serverEnv() []string {
-	return append(os.Environ(),
-		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_CONFIG_SYSTEM=/dev/null",
-	)
-}
-
-// startServer launches factory-mcp in dir and connects an MCP client session.
-func startServer(t *testing.T, bin, dir string) *sdk.ClientSession {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	t.Cleanup(cancel)
-	client := sdk.NewClient(&sdk.Implementation{Name: "phase1-gate", Version: "0"}, nil)
-	cmd := exec.Command(bin)
-	cmd.Dir = dir
-	cmd.Env = serverEnv()
-	session, err := client.Connect(ctx, &sdk.CommandTransport{Command: cmd, TerminateDuration: 5 * time.Second}, nil)
-	if err != nil {
-		t.Fatalf("connect factory-mcp in %s: %v", dir, err)
-	}
-	t.Cleanup(func() { session.Close() })
-	return session
-}
-
-// callFactoryInfo invokes the factory_info tool and decodes its output.
-func callFactoryInfo(t *testing.T, session *sdk.ClientSession) v1.FactoryInfoOutput {
-	t.Helper()
-	res, err := session.CallTool(context.Background(), &sdk.CallToolParams{
-		Name:      "factory_info",
-		Arguments: map[string]any{},
-	})
-	if err != nil {
-		t.Fatalf("factory_info call: %v", err)
-	}
-	if res.IsError {
-		t.Fatalf("factory_info returned an error: %+v", res.Content)
-	}
-	raw, err := json.Marshal(res.StructuredContent)
-	if err != nil {
-		t.Fatalf("encode factory_info result: %v", err)
-	}
-	var out v1.FactoryInfoOutput
-	if err := json.Unmarshal(raw, &out); err != nil {
-		t.Fatalf("decode factory_info result: %v", err)
-	}
-	return out
-}
-
-// TestPhase1Gate_TwoLinkedWorktreesShareProject is the phase 1 gate: a Go
-// SDK test client initializes two server processes from different linked
-// worktrees. They must discover the same project and common directory but
-// different worktree roots, and the protocol stdout must stay clean.
-func TestPhase1Gate_TwoLinkedWorktreesShareProject(t *testing.T) {
+// TestLinkedWorktreesShareProject: two server processes launched from
+// different linked worktrees discover the same project and common directory
+// but different worktree roots, and the tool surface is discoverable.
+func TestLinkedWorktreesShareProject(t *testing.T) {
 	root := testutil.NewRepo(t)
 	seedProject(t, root)
 	wt := filepath.Join(t.TempDir(), "feature-worktree")
-	testutil.AddWorktree(t, root, wt, "feature/phase1")
+	testutil.AddWorktree(t, root, wt, "feature/discovery")
 	bin := testutil.BuildFactoryMCP(t)
 
 	sessionA := startServer(t, bin, root)
@@ -154,14 +85,14 @@ func TestPhase1Gate_TwoLinkedWorktreesShareProject(t *testing.T) {
 	if infoA.Branch != "main" {
 		t.Errorf("main branch = %q, want main", infoA.Branch)
 	}
-	if infoB.Branch != "feature/phase1" {
-		t.Errorf("linked branch = %q, want feature/phase1", infoB.Branch)
+	if infoB.Branch != "feature/discovery" {
+		t.Errorf("linked branch = %q, want feature/discovery", infoB.Branch)
 	}
 }
 
-// TestPhase1Gate_StdoutProtocolClean drives the server with hand-written
-// JSON-RPC frames and asserts that every stdout line is a protocol message.
-func TestPhase1Gate_StdoutProtocolClean(t *testing.T) {
+// TestStdoutProtocolClean drives the server with hand-written JSON-RPC
+// frames and asserts that every stdout line is a protocol message.
+func TestStdoutProtocolClean(t *testing.T) {
 	root := testutil.NewRepo(t)
 	seedProject(t, root)
 	bin := testutil.BuildFactoryMCP(t)
@@ -243,76 +174,4 @@ func TestPhase1Gate_StdoutProtocolClean(t *testing.T) {
 		t.Skip("server did not exit after stdin close; skipping exit-code assertion")
 		_ = cmd.Process.Kill()
 	}
-}
-
-// scanLines returns a channel of raw stdout lines, asserting each line is a
-// JSON-RPC object. The channel closes when stdout reaches EOF.
-func scanLines(t *testing.T, stdout interface{ Read([]byte) (int, error) }) <-chan string {
-	t.Helper()
-	out := make(chan string)
-	go func() {
-		defer close(out)
-		scanner := bufio.NewScanner(stdout)
-		scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-		for scanner.Scan() {
-			line := strings.TrimSpace(scanner.Text())
-			if line == "" {
-				continue
-			}
-			var msg map[string]any
-			if err := json.Unmarshal([]byte(line), &msg); err != nil {
-				t.Errorf("stdout line is not valid JSON-RPC: %q", line)
-				continue
-			}
-			if _, ok := msg["jsonrpc"]; !ok {
-				t.Errorf("stdout line missing jsonrpc field: %q", line)
-				continue
-			}
-			out <- line
-		}
-		if err := scanner.Err(); err != nil {
-			t.Errorf("reading stdout: %v", err)
-		}
-	}()
-	return out
-}
-
-// readUntilID reads protocol messages until one carries the given id.
-func readUntilID(t *testing.T, lines <-chan string, id int) map[string]any {
-	t.Helper()
-	deadline := time.After(30 * time.Second)
-	for {
-		select {
-		case line, ok := <-lines:
-			if !ok {
-				t.Fatalf("stdout closed before response %d", id)
-			}
-			var msg map[string]any
-			if err := json.Unmarshal([]byte(line), &msg); err != nil {
-				continue
-			}
-			if msgID, ok := msg["id"]; ok {
-				switch v := msgID.(type) {
-				case float64:
-					if int(v) == id {
-						return msg
-					}
-				case json.Number:
-					if n, err := v.Int64(); err == nil && int(n) == id {
-						return msg
-					}
-				}
-			}
-		case <-deadline:
-			t.Fatalf("timed out waiting for response %d", id)
-		}
-	}
-}
-
-func toolNames(tools *sdk.ListToolsResult) []string {
-	names := make([]string, 0, len(tools.Tools))
-	for _, tool := range tools.Tools {
-		names = append(names, tool.Name)
-	}
-	return names
 }

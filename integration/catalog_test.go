@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -22,51 +21,6 @@ import (
 	factorymcp "github.com/cfagiani/personal-software-factory/internal/mcp"
 	"github.com/cfagiani/personal-software-factory/internal/testutil"
 )
-
-// seedCatalogRepo creates a repository with the full good fixture tree and
-// returns its root.
-func seedCatalogRepo(t *testing.T) string {
-	t.Helper()
-	root := testutil.NewRepo(t)
-	copyTree(t, filepath.Join(catalogTestdata(t), "good", "factory"), filepath.Join(root, "factory"))
-	testutil.WriteFile(t, root, "factory/project.yaml", projectYAML)
-	testutil.CommitAll(t, root, "seed catalog")
-	return root
-}
-
-func catalogTestdata(t *testing.T) string {
-	t.Helper()
-	root := testutil.RepoRoot(t)
-	return filepath.Join(root, "internal", "catalog", "testdata")
-}
-
-func copyTree(t *testing.T, src, dst string) {
-	t.Helper()
-	err := filepath.WalkDir(src, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, relErr := filepath.Rel(src, path)
-		if relErr != nil {
-			return relErr
-		}
-		target := filepath.Join(dst, rel)
-		if d.IsDir() {
-			return os.MkdirAll(target, 0o755)
-		}
-		data, readErr := os.ReadFile(path)
-		if readErr != nil {
-			return readErr
-		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return err
-		}
-		return os.WriteFile(target, data, 0o644)
-	})
-	if err != nil {
-		t.Fatalf("copy tree: %v", err)
-	}
-}
 
 func newCatalogFor(t *testing.T, dir string) *catalog.Catalog {
 	t.Helper()
@@ -97,9 +51,9 @@ func revString(p *int) string {
 	return strconv.Itoa(*p)
 }
 
-// TestPhase2Gate_UnimplementedPreset is the phase 2 gate: the unimplemented
-// query returns exactly draft, fully-specified and revised features.
-func TestPhase2Gate_UnimplementedPreset(t *testing.T) {
+// TestUnimplementedPreset: the unimplemented query returns exactly draft,
+// fully-specified and revised features.
+func TestUnimplementedPreset(t *testing.T) {
 	root := seedCatalogRepo(t)
 	cat := newCatalogFor(t, root)
 
@@ -126,10 +80,10 @@ func TestPhase2Gate_UnimplementedPreset(t *testing.T) {
 	}
 }
 
-// TestPhase2Gate_FreshCloneWithoutRunDatabase verifies that artifact
-// queries from a fresh clone with no run database return the same IDs,
-// statuses and revisions at the same SHA.
-func TestPhase2Gate_FreshCloneWithoutRunDatabase(t *testing.T) {
+// TestFreshCloneWithoutRunDatabase verifies that artifact queries from a
+// fresh clone with no run database return the same IDs, statuses and
+// revisions at the same SHA.
+func TestFreshCloneWithoutRunDatabase(t *testing.T) {
 	origin := seedCatalogRepo(t)
 	clone := filepath.Join(t.TempDir(), "fresh-clone")
 	testutil.Git(t, t.TempDir(), "clone", origin, clone)
@@ -181,10 +135,10 @@ func TestPhase2Gate_FreshCloneWithoutRunDatabase(t *testing.T) {
 	}
 }
 
-// TestPhase2Gate_RunDatabaseCannotOverrideCatalog simulates a SQLite
-// completion record without Git publication and confirms that all artifact
-// statuses still match the files.
-func TestPhase2Gate_RunDatabaseCannotOverrideCatalog(t *testing.T) {
+// TestRunDatabaseCannotOverrideCatalog simulates a SQLite completion record
+// without Git publication and confirms that all artifact statuses still
+// match the files.
+func TestRunDatabaseCannotOverrideCatalog(t *testing.T) {
 	root := seedCatalogRepo(t)
 	cat := newCatalogFor(t, root)
 	ctx := context.Background()
@@ -225,9 +179,9 @@ func TestPhase2Gate_RunDatabaseCannotOverrideCatalog(t *testing.T) {
 	}
 }
 
-// TestPhase2Gate_MalformedDocumentsNamePaths checks that malformed docs
-// identify offending paths through both the catalog and the MCP tool.
-func TestPhase2Gate_MalformedDocumentsNamePaths(t *testing.T) {
+// TestMalformedDocumentsNamePaths checks that malformed docs identify
+// offending paths through both the catalog and the MCP tool.
+func TestMalformedDocumentsNamePaths(t *testing.T) {
 	root := seedCatalogRepo(t)
 	testutil.WriteFile(t, root, "factory/features/F-broken.md", `---
 schema_version: 1
@@ -253,9 +207,9 @@ spec_revision: 1
 	}
 }
 
-// TestPhase2Gate_BranchOnlyEditsStayInWorktreeView verifies that edits
-// committed on another branch appear exclusively in that worktree's view.
-func TestPhase2Gate_BranchOnlyEditsStayInWorktreeView(t *testing.T) {
+// TestBranchOnlyEditsStayInWorktreeView verifies that edits committed on
+// another branch appear exclusively in that worktree's view.
+func TestBranchOnlyEditsStayInWorktreeView(t *testing.T) {
 	root := seedCatalogRepo(t)
 	wt := filepath.Join(t.TempDir(), "branch-worktree")
 	testutil.AddWorktree(t, root, wt, "feature/branch-only")
@@ -320,78 +274,9 @@ func TestPhase2Gate_BranchOnlyEditsStayInWorktreeView(t *testing.T) {
 	}
 }
 
-// seedValidatedRepo creates a catalog whose delivery evidence points at a
-// real, reachable commit, so factory-validate can pass on it.
-func seedValidatedRepo(t *testing.T) string {
-	t.Helper()
-	root := seedCatalogRepo(t)
-	seedCommit := testutil.HeadSHA(t, root)
-	deliveryPath := filepath.Join(root, "factory", "deliveries", "CH-001.json")
-	var rec v1.DeliveryRecord
-	data, err := os.ReadFile(deliveryPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(data, &rec); err != nil {
-		t.Fatal(err)
-	}
-	rec.VerifiedCommit = seedCommit
-	updated, _ := json.MarshalIndent(&rec, "", "  ")
-	testutil.WriteFile(t, root, "factory/deliveries/CH-001.json", string(updated)+"\n")
-	testutil.CommitAll(t, root, "bind delivery evidence")
-	return root
-}
-
-// TestPhase2Gate_ValidateBinary checks the factory-validate entry point
-// used by GitHub Actions: exit 1 with violations, exit 0 on a clean tree.
-func TestPhase2Gate_ValidateBinary(t *testing.T) {
-	bin := testutil.BuildCommand(t, "factory-validate")
-	ctx := context.Background()
-
-	t.Run("placeholder evidence fails", func(t *testing.T) {
-		root := seedCatalogRepo(t) // delivery still references the placeholder commit
-		cmd := exec.CommandContext(ctx, bin, "-repo", root, "-proposed", "HEAD", "-canonical", "main")
-		out, err := cmd.CombinedOutput()
-		if err == nil {
-			t.Fatalf("expected non-zero exit, got success:\n%s", out)
-		}
-		if !strings.Contains(string(out), "VIOLATION factory/deliveries/CH-001.json") {
-			t.Errorf("expected delivery violation, got:\n%s", out)
-		}
-	})
-
-	t.Run("clean tree passes", func(t *testing.T) {
-		root := seedValidatedRepo(t)
-		cmd := exec.CommandContext(ctx, bin, "-repo", root, "-proposed", "HEAD", "-canonical", "main")
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("expected success, got %v:\n%s", err, out)
-		}
-		if !strings.Contains(string(out), "no violations found") {
-			t.Errorf("unexpected output:\n%s", out)
-		}
-	})
-
-	t.Run("worktree hand edit fails", func(t *testing.T) {
-		root := seedValidatedRepo(t)
-		testutil.WriteFile(t, root, "factory/features/F-new-seed.md", strings.Replace(
-			testutil.ReadFile(t, filepath.Join(root, "factory", "features", "F-new-seed.md")),
-			"Seed definition; scope and acceptance criteria still missing.",
-			"Silently rewritten behavior without a revision bump.", 1))
-		cmd := exec.CommandContext(ctx, bin, "-repo", root, "-proposed", "worktree", "-canonical", "main")
-		out, err := cmd.CombinedOutput()
-		if err == nil {
-			t.Fatalf("expected non-zero exit, got success:\n%s", out)
-		}
-		if !strings.Contains(string(out), "kept spec_revision 1 and status draft") {
-			t.Errorf("expected unbumped-edit violation, got:\n%s", out)
-		}
-	})
-}
-
-// TestPhase2Gate_MCPToolSurface drives list_features through the MCP tool
-// binding over an in-memory transport.
-func TestPhase2Gate_MCPToolSurface(t *testing.T) {
+// TestMCPToolSurface drives list_features through the MCP tool binding over
+// an in-memory transport.
+func TestMCPToolSurface(t *testing.T) {
 	root := seedCatalogRepo(t)
 	repo, err := gitstore.Discover(context.Background(), root)
 	if err != nil {
@@ -404,7 +289,7 @@ func TestPhase2Gate_MCPToolSurface(t *testing.T) {
 	svc := &factorymcp.Services{Repo: repo, Catalog: catalog.New(repo, cfg)}
 	server := factorymcp.New(svc)
 
-	client := sdk.NewClient(&sdk.Implementation{Name: "phase2-gate", Version: "0"}, nil)
+	client := sdk.NewClient(&sdk.Implementation{Name: "factory-integration", Version: "0"}, nil)
 	t1, t2 := sdk.NewInMemoryTransports()
 	serverSession, err := server.Connect(context.Background(), t1, nil)
 	if err != nil {

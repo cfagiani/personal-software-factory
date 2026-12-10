@@ -1,8 +1,6 @@
 package integration
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,17 +8,6 @@ import (
 	v1 "github.com/cfagiani/personal-software-factory/contracts/v1"
 	"github.com/cfagiani/personal-software-factory/internal/testutil"
 )
-
-// fileDigest returns the sha256 hex digest of a file on disk.
-func fileDigest(t *testing.T, path string) string {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
-	}
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
-}
 
 const revisedDecision = `---
 schema_version: 1
@@ -35,11 +22,11 @@ Cancelling a parent job also cancels every retry scheduled for it. The
 scheduled retry window stops as soon as the cancellation is accepted.
 `
 
-// TestPhase4Gate_DecisionDetectedAcrossWorktrees is the phase 4 gate: a
-// decision is proposed and published from worktree A while worktree B holds
-// an active run. B detects the accepted decision through analyze_impact
-// before its own verification, without A's feature branch ever being merged.
-func TestPhase4Gate_DecisionDetectedAcrossWorktrees(t *testing.T) {
+// TestDecisionDetectedAcrossWorktrees: a decision is proposed and published
+// from worktree A while worktree B holds an active run. B detects the
+// accepted decision through analyze_impact before its own verification,
+// without A's feature branch ever being merged.
+func TestDecisionDetectedAcrossWorktrees(t *testing.T) {
 	root := seedCatalogRepo(t)
 	wtA := filepath.Join(t.TempDir(), "worktree-a")
 	wtB := filepath.Join(t.TempDir(), "worktree-b")
@@ -133,11 +120,10 @@ func TestPhase4Gate_DecisionDetectedAcrossWorktrees(t *testing.T) {
 	}
 }
 
-// TestPhase4Gate_StalePublicationFailsSafely is the phase 4 gate: when the
-// canonical branch moves after a proposal was prepared, confirmation fails
-// safely — nothing is applied — and recovery by re-proposing against the
-// new base works.
-func TestPhase4Gate_StalePublicationFailsSafely(t *testing.T) {
+// TestStalePublicationFailsSafely: when the canonical branch moves after a
+// proposal was prepared, confirmation fails safely — nothing is applied —
+// and recovery by re-proposing against the new base works.
+func TestStalePublicationFailsSafely(t *testing.T) {
 	root := seedCatalogRepo(t)
 	bin := testutil.BuildFactoryMCP(t)
 	server := startRawServer(t, bin, root)
@@ -208,11 +194,11 @@ func TestPhase4Gate_StalePublicationFailsSafely(t *testing.T) {
 	}
 }
 
-// TestPhase4Gate_LostAckReplay is the phase 4 gate: a confirmation succeeds
-// but its acknowledgment is lost with the server process. A replay after
-// restart recognizes the accepted Git commit instead of publishing twice,
-// and the acknowledgment then completes normally.
-func TestPhase4Gate_LostAckReplay(t *testing.T) {
+// TestLostAckReplay: a confirmation succeeds but its acknowledgment is lost
+// with the server process. A replay after restart recognizes the accepted
+// Git commit instead of publishing twice, and the acknowledgment then
+// completes normally.
+func TestLostAckReplay(t *testing.T) {
 	root := seedCatalogRepo(t)
 	bin := testutil.BuildFactoryMCP(t)
 

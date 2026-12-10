@@ -445,13 +445,12 @@ func publishChange(t *testing.T, server *rawServer, runID, changeSetID, opID, ba
 	}
 }
 
-// TestPhase6Gate_RevisionRelease runs the full release scenario: the
-// revision of A propagates to B and C (C transitively), D is explained as
-// unaffected, the A-C cycle terminates, the specs publish together, a failed
-// verification keeps the change set open across an agent restart, and a
-// concurrent accepted edit to B before the closeout invalidates the stale
-// evidence.
-func TestPhase6Gate_RevisionRelease(t *testing.T) {
+// TestRevisionRelease runs the full release scenario: the revision of A
+// propagates to B and C (C transitively), D is explained as unaffected, the
+// A-C cycle terminates, the specs publish together, a failed verification
+// keeps the change set open across an agent restart, and a concurrent
+// accepted edit to B before the closeout invalidates the stale evidence.
+func TestRevisionRelease(t *testing.T) {
 	root := newProjectRepo(t)
 	seedScenario(t, root)
 	bin := testutil.BuildFactoryMCP(t)

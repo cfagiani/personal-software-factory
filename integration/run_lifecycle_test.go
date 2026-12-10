@@ -2,15 +2,10 @@ package integration
 
 import (
 	"encoding/json"
-	"fmt"
-	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	v1 "github.com/cfagiani/personal-software-factory/contracts/v1"
 	"github.com/cfagiani/personal-software-factory/internal/testutil"
@@ -40,187 +35,10 @@ type startOutcome struct {
 	err     error
 }
 
-// rawServer is a launched factory-mcp process driven with hand-written
-// JSON-RPC frames. It can be killed mid-run to simulate a crashed agent
-// session.
-type rawServer struct {
-	cmd   *exec.Cmd
-	lines <-chan string
-	stdin io.WriteCloser
-	next  int
-	mu    sync.Mutex
-}
-
-func startRawServer(t *testing.T, bin, dir string) *rawServer {
-	t.Helper()
-	cmd := exec.Command(bin)
-	cmd.Dir = dir
-	cmd.Env = serverEnv()
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatalf("stdin pipe: %v", err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatalf("stdout pipe: %v", err)
-	}
-	cmd.Stderr = io.Discard
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start server: %v", err)
-	}
-	s := &rawServer{cmd: cmd, lines: scanLines(t, stdout), stdin: stdin, next: 1}
-
-	// Complete the initialize handshake.
-	s.sendFrame(t, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      0,
-		"method":  "initialize",
-		"params": map[string]any{
-			"protocolVersion": "2025-06-18",
-			"capabilities":    map[string]any{},
-			"clientInfo":      map[string]any{"name": "phase3-gate", "version": "0"},
-		},
-	})
-	resp := readUntilID(t, s.lines, 0)
-	if resp["result"] == nil {
-		t.Fatalf("initialize failed: %v", resp)
-	}
-	s.sendNotification(t, map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"})
-	t.Cleanup(func() {
-		_ = stdin.Close()
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-	})
-	return s
-}
-
-func (s *rawServer) sendFrame(t *testing.T, frame map[string]any) {
-	t.Helper()
-	data, err := json.Marshal(frame)
-	if err != nil {
-		t.Fatalf("encode frame: %v", err)
-	}
-	if _, err := s.stdin.Write(append(data, '\n')); err != nil {
-		t.Fatalf("write frame: %v", err)
-	}
-}
-
-func (s *rawServer) sendNotification(t *testing.T, frame map[string]any) {
-	t.Helper()
-	s.sendFrame(t, frame)
-}
-
-// call invokes a tool and returns the raw JSON-RPC result object.
-func (s *rawServer) call(t *testing.T, name string, args map[string]any) map[string]any {
-	t.Helper()
-	result, err := s.callNonFatal(name, args)
-	if err != nil {
-		t.Fatalf("tool %s: %v", name, err)
-	}
-	return result
-}
-
-// callNonFatal invokes a tool without failing the test, so it is safe to
-// use from worker goroutines whose results the main test goroutine
-// inspects. A t.Fatalf in a helper goroutine would Goexit without ever
-// delivering a value on the result channel.
-func (s *rawServer) callNonFatal(name string, args map[string]any) (map[string]any, error) {
-	s.mu.Lock()
-	id := s.next
-	s.next++
-	s.mu.Unlock()
-	frame := map[string]any{
-		"jsonrpc": "2.0",
-		"id":      id,
-		"method":  "tools/call",
-		"params":  map[string]any{"name": name, "arguments": args},
-	}
-	data, err := json.Marshal(frame)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := s.stdin.Write(append(data, '\n')); err != nil {
-		return nil, err
-	}
-	resp, err := s.readUntilID(id)
-	if err != nil {
-		return nil, err
-	}
-	result, ok := resp["result"].(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("tool %s returned no result: %v", name, resp)
-	}
-	return result, nil
-}
-
-// readUntilID reads protocol messages until one carries the given id,
-// reporting timeouts as errors instead of failing the test.
-func (s *rawServer) readUntilID(id int) (map[string]any, error) {
-	deadline := time.After(60 * time.Second)
-	for {
-		select {
-		case line, ok := <-s.lines:
-			if !ok {
-				return nil, fmt.Errorf("stdout closed before response %d", id)
-			}
-			var msg map[string]any
-			if err := json.Unmarshal([]byte(line), &msg); err != nil {
-				continue
-			}
-			if msgID, ok := msg["id"]; ok {
-				if v, ok := msgID.(float64); ok && int(v) == id {
-					return msg, nil
-				}
-			}
-		case <-deadline:
-			return nil, fmt.Errorf("timed out waiting for response %d", id)
-		}
-	}
-}
-
-// callTyped invokes a tool, requires success and decodes structuredContent.
-func callTyped[T any](t *testing.T, s *rawServer, name string, args map[string]any) T {
-	t.Helper()
-	result := s.call(t, name, args)
-	if isError, _ := result["isError"].(bool); isError {
-		t.Fatalf("tool %s returned an error: %+v", name, result["content"])
-	}
-	raw, err := json.Marshal(result["structuredContent"])
-	if err != nil {
-		t.Fatalf("encode %s result: %v", name, err)
-	}
-	var out T
-	if err := json.Unmarshal(raw, &out); err != nil {
-		t.Fatalf("decode %s result: %v", name, err)
-	}
-	return out
-}
-
-// errorCode extracts the domain error code from a failed tool result.
-func errorCode(t *testing.T, result map[string]any) string {
-	t.Helper()
-	content, _ := result["content"].([]any)
-	if len(content) == 0 {
-		t.Fatalf("error result has no content: %+v", result)
-	}
-	item, _ := content[0].(map[string]any)
-	text, _ := item["text"].(string)
-	var payload struct {
-		Error struct {
-			Code string `json:"code"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal([]byte(text), &payload); err != nil {
-		t.Fatalf("decode error payload %q: %v", text, err)
-	}
-	return payload.Error.Code
-}
-
-// TestPhase3Gate_ConcurrentStartProducesOneRun is the phase 3 gate: two
-// server processes in different worktrees start the same run with the same
-// request ID at the same time. Exactly one run must exist and both callers
-// observe it.
-func TestPhase3Gate_ConcurrentStartProducesOneRun(t *testing.T) {
+// TestConcurrentStartProducesOneRun: two server processes in different
+// worktrees start the same run with the same request ID at the same time.
+// Exactly one run must exist and both callers observe it.
+func TestConcurrentStartProducesOneRun(t *testing.T) {
 	root := seedCatalogRepo(t)
 	wt := filepath.Join(t.TempDir(), "concurrent-worktree")
 	testutil.AddWorktree(t, root, wt, "feature/concurrent")
@@ -316,9 +134,9 @@ func TestPhase3Gate_ConcurrentStartProducesOneRun(t *testing.T) {
 	}
 }
 
-// TestPhase3Gate_StaleClaimFails verifies generation fencing through the
-// tool surface: a superseded generation can neither claim nor submit.
-func TestPhase3Gate_StaleClaimFails(t *testing.T) {
+// TestStaleClaimFails verifies generation fencing through the tool surface:
+// a superseded generation can neither claim nor submit.
+func TestStaleClaimFails(t *testing.T) {
 	root := seedCatalogRepo(t)
 	specifySeed(t, root)
 	bin := testutil.BuildFactoryMCP(t)
@@ -378,11 +196,11 @@ func TestPhase3Gate_StaleClaimFails(t *testing.T) {
 	}
 }
 
-// TestPhase3Gate_KillRestartResume is the phase 3 gate: a server process is
-// killed between steps. A fresh process in the same worktree resumes the
-// run from SQLite without any prior chat context: the pinned revisions,
-// checkpoint, step state and claims all survive.
-func TestPhase3Gate_KillRestartResume(t *testing.T) {
+// TestKillRestartResume: a server process is killed between steps. A fresh
+// process in the same worktree resumes the run from SQLite without any prior
+// chat context: the pinned revisions, checkpoint, step state and claims all
+// survive.
+func TestKillRestartResume(t *testing.T) {
 	root := seedCatalogRepo(t)
 	specifySeed(t, root)
 	bin := testutil.BuildFactoryMCP(t)

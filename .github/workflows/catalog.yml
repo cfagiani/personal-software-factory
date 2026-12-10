@@ -1,0 +1,35 @@
+name: catalog
+
+# Catalog contract check for a factory project repository.
+#
+# Adopt this file in a repository that runs the factory: it fails when a
+# document edit violates the catalog contract — a substantive edit that kept
+# its revision and status, an invalid feature status transition, or an
+# implemented feature without matching delivery evidence. The job skips
+# repositories without factory/project.yaml.
+#
+# factory-validate is installed from the factory module; pin FACTORY_VERSION
+# (or a commit) for reproducible checks.
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+
+jobs:
+  catalog:
+    if: hashFiles('factory/project.yaml') != ''
+    runs-on: ubuntu-latest
+    env:
+      FACTORY_VERSION: v0.1.0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Install factory-validate
+        run: go install github.com/cfagiani/personal-software-factory/cmd/factory-validate@${FACTORY_VERSION}
+      - name: Validate catalog edits
+        run: factory-validate -repo "$GITHUB_WORKSPACE" -proposed HEAD

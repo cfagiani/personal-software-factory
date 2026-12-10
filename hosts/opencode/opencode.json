@@ -1,0 +1,19 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "permissions": [
+    {
+      "action": "factory_*",
+      "resource": "*",
+      "effect": "allow"
+    }
+  ],
+  "mcp": {
+    "servers": {
+      "factory": {
+        "type": "local",
+        "protocol": "legacy",
+        "command": ["factory-mcp"]
+      }
+    }
+  }
+}

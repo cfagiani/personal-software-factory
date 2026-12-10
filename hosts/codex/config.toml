@@ -1,0 +1,10 @@
+# Codex registration snippet for the local software factory.
+# Merge into ~/.codex/config.toml (Codex reads MCP servers from its user
+# config). `command` uses the installed binary from PATH (`make install`
+# puts it in ~/.local/bin); use an absolute path when it is not on PATH.
+
+[mcp_servers.factory]
+command = "factory-mcp"
+args = []
+# Launch inside the project worktree so factory_info resolves the project:
+# cwd = "/absolute/path/to/project"

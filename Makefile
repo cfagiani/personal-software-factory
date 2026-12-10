@@ -5,7 +5,9 @@ DIST    := dist
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w
 
-.PHONY: build test race vet tidy release clean
+PREFIX ?= $(HOME)/.local
+
+.PHONY: build test race vet tidy release install clean
 
 ## build: compile the factory MCP server into bin/
 build:
@@ -33,6 +35,11 @@ release:
 	GOOS=darwin GOARCH=arm64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(DIST)/$(BIN)-darwin-arm64 ./cmd/factory-mcp
 	GOOS=linux  GOARCH=amd64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(DIST)/$(BIN)-linux-amd64  ./cmd/factory-mcp
 	cd $(DIST) && shasum -a 256 $(BIN)-* > SHA256SUMS
+
+## install: install the factory MCP server into $(PREFIX)/bin (default ~/.local/bin)
+install: build
+	mkdir -p $(PREFIX)/bin
+	cp $(BIN_DIR)/$(BIN) $(PREFIX)/bin/$(BIN)
 
 ## clean: remove build output
 clean:

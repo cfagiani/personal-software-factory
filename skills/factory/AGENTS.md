@@ -1,0 +1,25 @@
+# Factory project entry
+
+Append this entry to the project repository's `AGENTS.md` (or keep it as the
+whole file for a factory-only repository).
+
+---
+
+## Software factory
+
+This repository is run through the local software factory. Route feature and
+project requests through the `factory` MCP server and the `factory` skill
+(`.claude/skills/factory/SKILL.md`):
+
+- Start with `factory_info`; if the project is not configured, walk the
+  `project-definition` workflow instead of guessing.
+- "Continue"/"resume" means: find the active run for this worktree
+  (`find_runs`), reconcile pending writes (`list_pending_writes`,
+  `ack_write`), claim the current step and continue.
+- Never edit `factory/` documents or run state by hand for workflow work:
+  specs change through runs and publications, statuses only through
+  verified delivery evidence.
+- Publications are docs-only change sets: `propose_change` →
+  `confirm_publication` → `ack_write`, one operation ID per change set.
+- When a step cannot finish, pause the run with a blocker instead of
+  working around it; recover per the skill's error table.

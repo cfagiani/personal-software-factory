@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "factory": {
+      "type": "stdio",
+      "command": "factory-mcp",
+      "args": []
+    }
+  }
+}

@@ -65,22 +65,22 @@ const (
 
 // FeatureRecord is one factory/features/<feature-id>.md document.
 type FeatureRecord struct {
-	SchemaVersion       int             `json:"schema_version"`
-	ID                  string          `json:"id"`
-	Title               string          `json:"title"`
-	Status              FeatureStatus   `json:"status"`
-	SpecRevision        int             `json:"spec_revision"`
-	ImplementedRevision *int            `json:"implemented_revision"`
-	Components          []string        `json:"components,omitempty"`
-	DependsOn           []string        `json:"depends_on,omitempty"`
-	Interfaces          []string        `json:"interfaces,omitempty"`
-	Decisions           []string        `json:"decisions,omitempty"`
-	ChangeType          ChangeType      `json:"change_type,omitempty"`
-	ChangeRationale     string          `json:"change_rationale,omitempty"`
-	Body                string          `json:"body,omitempty"`
-	Path                string          `json:"path"`
-	Commit              string          `json:"commit,omitempty"`
-	SourceRef           string          `json:"source_ref,omitempty"`
+	SchemaVersion       int           `json:"schema_version"`
+	ID                  string        `json:"id"`
+	Title               string        `json:"title"`
+	Status              FeatureStatus `json:"status"`
+	SpecRevision        int           `json:"spec_revision"`
+	ImplementedRevision *int          `json:"implemented_revision"`
+	Components          []string      `json:"components,omitempty"`
+	DependsOn           []string      `json:"depends_on,omitempty"`
+	Interfaces          []string      `json:"interfaces,omitempty"`
+	Decisions           []string      `json:"decisions,omitempty"`
+	ChangeType          ChangeType    `json:"change_type,omitempty"`
+	ChangeRationale     string        `json:"change_rationale,omitempty"`
+	Body                string        `json:"body,omitempty"`
+	Path                string        `json:"path"`
+	Commit              string        `json:"commit,omitempty"`
+	SourceRef           string        `json:"source_ref,omitempty"`
 }
 
 // ArtifactRecord is a brief, architecture document, component, decision,
@@ -217,14 +217,14 @@ type GetRecordInput struct {
 
 // RecordOutput is a typed union of the catalog record kinds.
 type RecordOutput struct {
-	Kind       string           `json:"kind"`
-	Feature    *FeatureRecord   `json:"feature,omitempty"`
-	Artifact   *ArtifactRecord  `json:"artifact,omitempty"`
-	Delivery   *DeliveryRecord  `json:"delivery,omitempty"`
-	View       View             `json:"view"`
-	SourceRef  string           `json:"source_ref"`
-	SourceCommit string         `json:"source_commit"`
-	Historical bool             `json:"historical,omitempty"`
+	Kind         string          `json:"kind"`
+	Feature      *FeatureRecord  `json:"feature,omitempty"`
+	Artifact     *ArtifactRecord `json:"artifact,omitempty"`
+	Delivery     *DeliveryRecord `json:"delivery,omitempty"`
+	View         View            `json:"view"`
+	SourceRef    string          `json:"source_ref"`
+	SourceCommit string          `json:"source_commit"`
+	Historical   bool            `json:"historical,omitempty"`
 }
 
 // SearchMemoryInput is a substring search across catalog memory.

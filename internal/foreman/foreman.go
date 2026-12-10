@@ -28,6 +28,7 @@ import (
 	v1 "github.com/cfagiani/personal-software-factory/contracts/v1"
 	"github.com/cfagiani/personal-software-factory/internal/catalog"
 	"github.com/cfagiani/personal-software-factory/internal/gitstore"
+	"github.com/cfagiani/personal-software-factory/internal/publication"
 	"github.com/cfagiani/personal-software-factory/internal/runstore"
 	"github.com/cfagiani/personal-software-factory/workflows"
 )
@@ -38,6 +39,7 @@ import (
 type Foreman struct {
 	repo *gitstore.Repo
 	cat  *catalog.Catalog
+	pub  *publication.Service
 	log  func(msg, detail string)
 
 	once     sync.Once
@@ -51,7 +53,8 @@ func New(repo *gitstore.Repo, cat *catalog.Catalog, log func(msg, detail string)
 	if log == nil {
 		log = func(string, string) {}
 	}
-	return &Foreman{repo: repo, cat: cat, log: log}
+	cfg := cat.Config()
+	return &Foreman{repo: repo, cat: cat, pub: publication.New(repo, cfg), log: log}
 }
 
 // Store opens (once) the shared state database.
@@ -130,9 +133,16 @@ func (f *Foreman) StartRun(ctx context.Context, in v1.StartRunInput) (v1.StartRu
 		}
 		pinned[id] = rec.SpecRevision
 		runFeatures = append(runFeatures, runstore.RunFeature{FeatureID: id, SpecRevision: rec.SpecRevision})
-		manifest = append(manifest, runstore.ManifestItem{Kind: "feature", RefID: id, Revision: rec.SpecRevision})
+		manifest = append(manifest, runstore.ManifestItem{
+			Kind: "feature", RefID: id, Revision: rec.SpecRevision,
+			Digest: snapshot.FileDigest(rec.Path),
+		})
 		for _, comp := range rec.Components {
-			manifest = append(manifest, runstore.ManifestItem{Kind: "component", RefID: comp})
+			compDigest := ""
+			if art := snapshot.ArtifactByID(comp); art != nil {
+				compDigest = snapshot.FileDigest(art.Path)
+			}
+			manifest = append(manifest, runstore.ManifestItem{Kind: "component", RefID: comp, Digest: compDigest})
 		}
 	}
 
@@ -868,6 +878,7 @@ func (f *Foreman) AckWrite(ctx context.Context, in v1.AckWriteInput) (v1.AckWrit
 
 	hash := payloadHash(in)
 	var out v1.AckWriteOutput
+	proposalRef := ""
 	err := mutate(f, ctx, in.RequestID, hash, &out, func(tx *runstore.Tx) error {
 		write, werr := tx.GetPendingWrite(in.OperationID)
 		if werr != nil {
@@ -895,6 +906,7 @@ func (f *Foreman) AckWrite(ctx context.Context, in v1.AckWriteInput) (v1.AckWrit
 		if err := tx.AckPendingWrite(write.ID); err != nil {
 			return err
 		}
+		proposalRef = write.ProposalRef
 		result := v1.AckWriteOutput{
 			OperationID: write.ID, Status: "acknowledged", Reconciled: true,
 			CanonicalCommit: confirmCommit,
@@ -903,6 +915,15 @@ func (f *Foreman) AckWrite(ctx context.Context, in v1.AckWriteInput) (v1.AckWrit
 	})
 	if err != nil {
 		return v1.AckWriteOutput{}, err
+	}
+	// The proposal ref stays reachable until acknowledgment; after the
+	// canonical branch carries the change it can be released.
+	if proposalRef != "" {
+		if changeSetID, ok := publication.ChangeSetIDFor(proposalRef); ok {
+			if derr := f.pub.DropProposal(ctx, changeSetID); derr != nil {
+				f.log("proposal cleanup failed", derr.Error())
+			}
+		}
 	}
 	return out, nil
 }
@@ -985,6 +1006,14 @@ func markReused(out any) {
 	case *v1.ResolveBlockerOutput:
 		o.RequestReused = true
 	case *v1.AckWriteOutput:
+		o.RequestReused = true
+	case *v1.ProposeChangeOutput:
+		o.RequestReused = true
+	case *v1.ConfirmPublicationOutput:
+		o.RequestReused = true
+	case *v1.AnalyzeImpactOutput:
+		o.RequestReused = true
+	case *v1.RecordImpactDispositionOutput:
 		o.RequestReused = true
 	}
 }

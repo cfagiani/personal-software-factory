@@ -1,0 +1,771 @@
+// Publication and impact tools live here: docs-only change set proposals
+// with compare-and-swap publication, graph and lexical impact discovery
+// with the run impact register, and the manifest refresh that keeps runs
+// aligned with accepted canonical changes.
+package foreman
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sort"
+	"strings"
+
+	"github.com/google/uuid"
+
+	v1 "github.com/cfagiani/personal-software-factory/contracts/v1"
+	"github.com/cfagiani/personal-software-factory/internal/catalog"
+	"github.com/cfagiani/personal-software-factory/internal/gitstore"
+	"github.com/cfagiani/personal-software-factory/internal/impact"
+	"github.com/cfagiani/personal-software-factory/internal/publication"
+	"github.com/cfagiani/personal-software-factory/internal/runstore"
+)
+
+// ProposeChange prepares a docs-only change set as a commit in the dedicated
+// publication worktree, based on the canonical ref. Every record is checked
+// against the current canonical content (compare-and-swap), and the ledger
+// entry records the proposal ref, paths and expected digests under the
+// caller's operation ID.
+func (f *Foreman) ProposeChange(ctx context.Context, in v1.ProposeChangeInput) (v1.ProposeChangeOutput, error) {
+	changeSetID := strings.TrimSpace(in.ChangeSetID)
+	opID := strings.TrimSpace(in.OperationID)
+	if changeSetID == "" || opID == "" || strings.TrimSpace(in.RequestID) == "" {
+		return v1.ProposeChangeOutput{}, v1.NewError(v1.CodeInvalidRequest,
+			"change_set_id, operation_id and request_id are required")
+	}
+	cfg := f.cat.Config()
+	if cfg == nil {
+		return v1.ProposeChangeOutput{}, notConfiguredError()
+	}
+	if strings.TrimSpace(in.ExpectedBaseSHA) == "" {
+		return v1.ProposeChangeOutput{}, v1.NewError(v1.CodeInvalidRequest,
+			"expected_base_sha is required; read the canonical commit before proposing")
+	}
+	if verr := publication.ValidateRecords(in.Records); verr != nil {
+		return v1.ProposeChangeOutput{}, verr
+	}
+
+	// All Git and catalog work happens outside the database transaction.
+	baseSHA, err := f.repo.ResolveCommit(ctx, cfg.CanonicalBranch)
+	if err != nil {
+		return v1.ProposeChangeOutput{}, err
+	}
+	if in.ExpectedBaseSHA != baseSHA {
+		return v1.ProposeChangeOutput{}, v1.NewError(v1.CodeStaleSpec,
+			"expected_base_sha %s is not the canonical head %s",
+			shortSHA(in.ExpectedBaseSHA), shortSHA(baseSHA)).
+			WithDetails(map[string]any{
+				"expected_base": in.ExpectedBaseSHA,
+				"current":       baseSHA,
+				"ref":           cfg.CanonicalBranch,
+			})
+	}
+	snapshot, err := f.cat.Load(ctx, v1.ViewCanonical)
+	if err != nil {
+		return v1.ProposeChangeOutput{}, err
+	}
+	if err := snapshot.Strict(); err != nil {
+		return v1.ProposeChangeOutput{}, err
+	}
+	for _, rec := range in.Records {
+		current := snapshot.FileDigest(rec.Path)
+		switch {
+		case rec.ExpectedDigest == "" && current != "":
+			return v1.ProposeChangeOutput{}, v1.NewError(v1.CodeStaleSpec,
+				"record %q already exists at %s; pass its digest as expected_digest to update it",
+				rec.Path, shortSHA(baseSHA))
+		case rec.ExpectedDigest != "" && current == "":
+			return v1.ProposeChangeOutput{}, v1.NewError(v1.CodeStaleSpec,
+				"record %q does not exist at canonical %s", rec.Path, shortSHA(baseSHA))
+		case rec.ExpectedDigest != "" && current != rec.ExpectedDigest:
+			return v1.ProposeChangeOutput{}, v1.NewError(v1.CodeStaleSpec,
+				"record %q changed since expected_digest was read", rec.Path).
+				WithDetails(map[string]any{
+					"path":     rec.Path,
+					"expected": rec.ExpectedDigest,
+					"actual":   current,
+				})
+		}
+	}
+
+	if in.RunID != "" {
+		if _, rerr := f.readRun(ctx, in.RunID); rerr != nil {
+			return v1.ProposeChangeOutput{}, rerr
+		}
+	}
+
+	kind := strings.TrimSpace(in.Kind)
+	if kind == "" {
+		kind = "docs"
+	}
+	hash := payloadHash(proposePayload{
+		ChangeSetID: changeSetID,
+		OperationID: opID,
+		RunID:       in.RunID,
+		Kind:        kind,
+		BaseSHA:     in.ExpectedBaseSHA,
+		Records:     in.Records,
+	})
+
+	// A retry of this very request is answered from the receipt; any other
+	// request under a recorded operation ID conflicts. Both checks run
+	// before Git is touched so a rejected proposal leaves no artifacts.
+	var out v1.ProposeChangeOutput
+	cached := false
+	store, err := f.Store()
+	if err != nil {
+		return v1.ProposeChangeOutput{}, err
+	}
+	err = store.Transaction(ctx, func(tx *runstore.Tx) error {
+		receipt, rerr := tx.GetReceipt(in.RequestID)
+		if rerr == nil {
+			if receipt.PayloadHash != hash {
+				return v1.NewError(v1.CodeConflict,
+					"request_id %q was already used with different content", in.RequestID)
+			}
+			if uerr := json.Unmarshal([]byte(receipt.Result), &out); uerr != nil {
+				return uerr
+			}
+			cached = true
+			return nil
+		}
+		if !errors.Is(rerr, runstore.ErrNotFound) {
+			return rerr
+		}
+		existing, gerr := tx.GetPendingWrite(opID)
+		if gerr != nil {
+			if errors.Is(gerr, runstore.ErrNotFound) {
+				return nil
+			}
+			return gerr
+		}
+		cs, _ := publication.ChangeSetIDFor(existing.ProposalRef)
+		return v1.NewError(v1.CodeConflict,
+			"operation_id %s is already recorded for change set %s", opID, cs).
+			WithDetails(map[string]any{"operation_id": opID, "change_set_id": cs})
+	})
+	if err != nil {
+		return v1.ProposeChangeOutput{}, err
+	}
+	if cached {
+		markReused(&out)
+		return out, nil
+	}
+
+	proposalSHA, digests, actions, err := f.pub.Prepare(ctx, changeSetID, opID, baseSHA, in.Records)
+	if err != nil {
+		return v1.ProposeChangeOutput{}, err
+	}
+
+	paths := make([]string, 0, len(in.Records))
+	for _, rec := range in.Records {
+		paths = append(paths, rec.Path)
+	}
+	pathsJSON, _ := json.Marshal(paths)
+	changeDigest := changeSetDigest(changeSetID, baseSHA, digests)
+
+	err = mutate(f, ctx, in.RequestID, hash, &out, func(tx *runstore.Tx) error {
+		if err := tx.InsertPendingWrite(runstore.PendingWrite{
+			ID: opID, RunID: in.RunID, ProjectID: cfg.ProjectID, Kind: kind,
+			ProposalRef:     publication.ProposalRefFor(changeSetID),
+			Paths:           string(pathsJSON),
+			ExpectedDigests: marshalOrEmpty(digests),
+			Status:          "pending",
+			CreatedAt:       v1.NowUTC(),
+		}); err != nil {
+			if isUniqueViolation(err) {
+				return v1.NewError(v1.CodeConflict, "operation_id %s is already recorded", opID)
+			}
+			return err
+		}
+		records := make([]v1.ProposedRecord, 0, len(in.Records))
+		for _, rec := range in.Records {
+			records = append(records, v1.ProposedRecord{
+				Path: rec.Path, Action: actions[rec.Path], Digest: digests[rec.Path],
+			})
+		}
+		result := v1.ProposeChangeOutput{
+			OperationID:    opID,
+			ChangeSetID:    changeSetID,
+			ProposalCommit: proposalSHA,
+			ProposalRef:    publication.ProposalRefFor(changeSetID),
+			ChangeDigest:   changeDigest,
+			BaseSHA:        baseSHA,
+			Records:        records,
+			Status:         "proposed",
+		}
+		return storeResult(tx, in.RequestID, in.RunID, hash, &out, result)
+	})
+	if err != nil {
+		return v1.ProposeChangeOutput{}, err
+	}
+	return out, nil
+}
+
+// ConfirmPublication publishes a proposed change set after the owner
+// confirmed the exact change content. Local-only repositories publish by
+// fast-forward merge or compare-and-swap ref update; a repository with a
+// remote publishes a proposal branch and stays PUBLICATION_PENDING until
+// the canonical branch carries the change. When the canonical branch
+// already carries the operation — for example after a lost acknowledgment —
+// the replay recognizes the accepted commit instead of publishing twice.
+func (f *Foreman) ConfirmPublication(ctx context.Context, in v1.ConfirmPublicationInput) (v1.ConfirmPublicationOutput, error) {
+	opID := strings.TrimSpace(in.OperationID)
+	if opID == "" || strings.TrimSpace(in.ChangeDigest) == "" || strings.TrimSpace(in.RequestID) == "" {
+		return v1.ConfirmPublicationOutput{}, v1.NewError(v1.CodeInvalidRequest,
+			"operation_id, change_digest and request_id are required")
+	}
+	cfg := f.cat.Config()
+	if cfg == nil {
+		return v1.ConfirmPublicationOutput{}, notConfiguredError()
+	}
+
+	write, err := f.readPendingWrite(ctx, opID)
+	if err != nil {
+		return v1.ConfirmPublicationOutput{}, err
+	}
+	if write.Status == "acknowledged" {
+		commit, _, _ := f.pub.CanonicalCommitFor(ctx, opID)
+		return v1.ConfirmPublicationOutput{
+			OperationID: opID, Status: "acknowledged",
+			CanonicalCommit: commit, Reconciled: true,
+		}, nil
+	}
+
+	changeSetID, ok := publication.ChangeSetIDFor(write.ProposalRef)
+	if !ok {
+		return v1.ConfirmPublicationOutput{}, v1.NewError(v1.CodeInternal,
+			"ledger entry %s has no factory proposal ref", opID)
+	}
+	proposalSHA, perr := f.repo.HeadOfRef(ctx, write.ProposalRef)
+	if perr != nil {
+		return v1.ConfirmPublicationOutput{}, v1.NewError(v1.CodeInvalidRequest,
+			"proposal ref %s no longer exists; re-propose the change set", write.ProposalRef)
+	}
+	baseSHA, perr := f.parentOf(ctx, proposalSHA)
+	if perr != nil {
+		return v1.ConfirmPublicationOutput{}, perr
+	}
+
+	// The confirmation is recorded against the exact change content.
+	digests := unmarshalStringMap(write.ExpectedDigests)
+	if in.ChangeDigest != changeSetDigest(changeSetID, baseSHA, digests) {
+		return v1.ConfirmPublicationOutput{}, v1.NewError(v1.CodeInvalidRequest,
+			"change_digest does not match the proposed change set").
+			WithDetails(map[string]any{
+				"operation_id": opID,
+				"expected":     changeSetDigest(changeSetID, baseSHA, digests),
+			})
+	}
+
+	// A replay after a lost acknowledgment recognizes the accepted commit.
+	commit, found, cerr := f.pub.CanonicalCommitFor(ctx, opID)
+	if cerr != nil {
+		return v1.ConfirmPublicationOutput{}, cerr
+	}
+	hash := payloadHash(in)
+	if found {
+		return f.confirmResult(ctx, in.RequestID, write.RunID, hash, v1.ConfirmPublicationOutput{
+			OperationID: opID, Status: "published",
+			CanonicalCommit: commit, Reconciled: true, ProposalCommit: proposalSHA,
+		})
+	}
+
+	published, pending, perr := f.pub.Publish(ctx, changeSetID, proposalSHA, baseSHA)
+	if perr != nil {
+		return v1.ConfirmPublicationOutput{}, perr
+	}
+	result := v1.ConfirmPublicationOutput{
+		OperationID: opID, Status: "published",
+		CanonicalCommit: published, ProposalCommit: proposalSHA,
+	}
+	if pending {
+		result.Status = "pending"
+		result.CanonicalCommit = ""
+	}
+	return f.confirmResult(ctx, in.RequestID, write.RunID, hash, result)
+}
+
+// confirmResult stores the confirmation result under the request receipt.
+func (f *Foreman) confirmResult(ctx context.Context, requestID, runID, hash string,
+	result v1.ConfirmPublicationOutput) (v1.ConfirmPublicationOutput, error) {
+	var out v1.ConfirmPublicationOutput
+	err := mutate(f, ctx, requestID, hash, &out, func(tx *runstore.Tx) error {
+		return storeResult(tx, requestID, runID, hash, &out, result)
+	})
+	if err != nil {
+		return v1.ConfirmPublicationOutput{}, err
+	}
+	return out, nil
+}
+
+// AnalyzeImpact discovers the features an accepted change may affect and
+// registers the candidates in the run's impact register. Register entries
+// are keyed by content digest: re-visiting a feature under a new proposed
+// digest opens a fresh unresolved entry, while an unchanged visit keeps any
+// earlier disposition. The run manifest is refreshed against the current
+// canonical content in the same transaction.
+func (f *Foreman) AnalyzeImpact(ctx context.Context, in v1.AnalyzeImpactInput) (v1.AnalyzeImpactOutput, error) {
+	if strings.TrimSpace(in.RequestID) == "" {
+		return v1.AnalyzeImpactOutput{}, v1.NewError(v1.CodeInvalidRequest, "request_id is required")
+	}
+	cfg := f.cat.Config()
+	if cfg == nil {
+		return v1.AnalyzeImpactOutput{}, notConfiguredError()
+	}
+	if in.ProjectID != "" && in.ProjectID != cfg.ProjectID {
+		return v1.AnalyzeImpactOutput{}, v1.NewError(v1.CodeInvalidRequest,
+			"project_id %q does not match the configured project %q", in.ProjectID, cfg.ProjectID)
+	}
+	snapshot, err := f.cat.Load(ctx, v1.ViewCanonical)
+	if err != nil {
+		return v1.AnalyzeImpactOutput{}, err
+	}
+	if err := snapshot.Strict(); err != nil {
+		return v1.AnalyzeImpactOutput{}, err
+	}
+	canonicalSHA := snapshot.Commit
+
+	roots := normalizeIDs(in.FeatureIDs)
+	baseSHA := in.AcceptedSince
+	if in.RunID != "" {
+		run, rerr := f.readRun(ctx, in.RunID)
+		if rerr != nil {
+			return v1.AnalyzeImpactOutput{}, rerr
+		}
+		if baseSHA == "" {
+			baseSHA = run.BaseSHA
+		}
+		if len(roots) == 0 {
+			feats, ferr := f.readRunFeatures(ctx, in.RunID)
+			if ferr != nil {
+				return v1.AnalyzeImpactOutput{}, ferr
+			}
+			for _, feat := range feats {
+				roots = append(roots, feat.FeatureID)
+			}
+		}
+	}
+
+	var newCommits []string
+	var changed []v1.ChangedRecord
+	var seedComponents, seedInterfaces []string
+	var keywordDocs []string
+	if baseSHA != "" && baseSHA != canonicalSHA {
+		newCommits, err = f.repo.CommitsTouchingFactory(ctx, cfg.CanonicalBranch, baseSHA, canonicalSHA)
+		if err != nil {
+			return v1.AnalyzeImpactOutput{}, err
+		}
+		changes, derr := f.repo.DiffFactoryDocs(ctx, cfg.CanonicalBranch, baseSHA, canonicalSHA)
+		if derr != nil {
+			return v1.AnalyzeImpactOutput{}, derr
+		}
+		for _, ch := range changes {
+			changed = append(changed, describeChangedRecord(snapshot, ch))
+			if ch.Status == "D" {
+				continue
+			}
+			data, rerr := f.repo.ShowFile(ctx, canonicalSHA, ch.Path)
+			if rerr != nil {
+				continue
+			}
+			keywordDocs = append(keywordDocs, string(data))
+			// A changed document seeds the graph through its own references.
+			if feat := featureByPath(snapshot, ch.Path); feat != nil {
+				roots = append(roots, feat.ID)
+				seedComponents = append(seedComponents, feat.Components...)
+				seedInterfaces = append(seedInterfaces, feat.Interfaces...)
+				continue
+			}
+			if art := artifactByPath(snapshot, ch.Path); art != nil {
+				roots = append(roots, art.Features...)
+				seedComponents = append(seedComponents, art.Components...)
+				seedInterfaces = append(seedInterfaces, art.Interfaces...)
+			}
+		}
+	}
+
+	candidates := impact.Discover(snapshot, impact.Seeds{
+		FeatureIDs: roots, Components: seedComponents,
+		Interfaces: seedInterfaces, Keywords: keywordDocs,
+	})
+	for i := range candidates {
+		if d, ok := in.ProposedDigests[candidates[i].FeatureID]; ok && d != "" {
+			candidates[i].Digest = d
+		}
+	}
+
+	if in.RunID == "" {
+		// Stateless discovery: no register, no receipt.
+		out := v1.AnalyzeImpactOutput{
+			CanonicalCommit: canonicalSHA,
+			SourceRef:       cfg.CanonicalBranch,
+			NewCommits:      newCommits,
+			ChangedRecords:  changed,
+			Candidates:      discoveryViews(candidates),
+		}
+		return out, nil
+	}
+
+	hash := payloadHash(analyzePayload{
+		RunID: in.RunID, FeatureIDs: roots, Components: seedComponents,
+		Interfaces: seedInterfaces, AcceptedSince: baseSHA,
+		ProposedDigests: in.ProposedDigests,
+	})
+	var out v1.AnalyzeImpactOutput
+	err = mutate(f, ctx, in.RequestID, hash, &out, func(tx *runstore.Tx) error {
+		refreshed, rerr := f.refreshManifest(tx, in.RunID, snapshot)
+		if rerr != nil {
+			return rerr
+		}
+		views := make([]v1.ImpactCandidateView, 0, len(candidates))
+		now := v1.NowUTC()
+		for _, c := range candidates {
+			row, gerr := tx.GetImpactCandidateByKey(in.RunID, c.FeatureID, c.Digest)
+			if gerr != nil {
+				if !errors.Is(gerr, runstore.ErrNotFound) {
+					return gerr
+				}
+				row = &runstore.ImpactCandidate{
+					ID: uuid.NewString(), RunID: in.RunID, FeatureID: c.FeatureID,
+					ContentDigest: c.Digest, FoundVia: c.FoundVia, InspectedAt: now,
+				}
+				if _, ierr := tx.InsertImpactCandidateNew(*row); ierr != nil {
+					return ierr
+				}
+			}
+			candidate := c
+			views = append(views, candidateView(row, &candidate, snapshot))
+		}
+		unresolved, uerr := tx.CountUnresolvedImpact(in.RunID)
+		if uerr != nil {
+			return uerr
+		}
+		result := v1.AnalyzeImpactOutput{
+			RunID: in.RunID, CanonicalCommit: canonicalSHA,
+			SourceRef: cfg.CanonicalBranch, NewCommits: newCommits,
+			ChangedRecords: changed, Candidates: views, Unresolved: unresolved,
+			RefreshedManifest: refreshed,
+		}
+		return storeResult(tx, in.RequestID, in.RunID, hash, &out, result)
+	})
+	if err != nil {
+		return v1.AnalyzeImpactOutput{}, err
+	}
+	return out, nil
+}
+
+// RecordImpactDisposition records the review decision for one register
+// candidate and appends it to the run's disposition history.
+func (f *Foreman) RecordImpactDisposition(ctx context.Context, in v1.RecordImpactDispositionInput) (v1.RecordImpactDispositionOutput, error) {
+	if strings.TrimSpace(in.RunID) == "" || strings.TrimSpace(in.CandidateID) == "" ||
+		strings.TrimSpace(in.RequestID) == "" {
+		return v1.RecordImpactDispositionOutput{}, v1.NewError(v1.CodeInvalidRequest,
+			"run_id, candidate_id and request_id are required")
+	}
+	if !v1.ValidImpactDisposition(in.Disposition) {
+		return v1.RecordImpactDispositionOutput{}, v1.NewError(v1.CodeInvalidRequest,
+			"unknown disposition %q", in.Disposition)
+	}
+	if strings.TrimSpace(in.Reason) == "" {
+		return v1.RecordImpactDispositionOutput{}, v1.NewError(v1.CodeInvalidRequest,
+			"reason is required; explain the classification")
+	}
+
+	// Catalog reads happen outside the database transaction.
+	var snapshot *catalog.CatalogSnapshot
+	if snap, lerr := f.cat.Load(ctx, v1.ViewCanonical); lerr == nil {
+		snapshot = snap
+	}
+
+	hash := payloadHash(in)
+	var out v1.RecordImpactDispositionOutput
+	err := mutate(f, ctx, in.RequestID, hash, &out, func(tx *runstore.Tx) error {
+		row, gerr := tx.GetImpactCandidate(in.CandidateID)
+		if gerr != nil {
+			if errors.Is(gerr, runstore.ErrNotFound) {
+				return v1.NewError(v1.CodeNotFound, "impact candidate %s does not exist", in.CandidateID)
+			}
+			return gerr
+		}
+		if row.RunID != in.RunID {
+			return v1.NewError(v1.CodeInvalidRequest,
+				"impact candidate %s belongs to run %s, not %s",
+				in.CandidateID, row.RunID, in.RunID)
+		}
+		if err := tx.UpdateImpactDisposition(row.ID, string(in.Disposition), in.Reason); err != nil {
+			return err
+		}
+		if err := tx.InsertImpactDispositionEntry(runstore.ImpactDispositionEntry{
+			ID: uuid.NewString(), RunID: in.RunID, CandidateID: row.ID,
+			Disposition: string(in.Disposition), Reason: in.Reason, DecidedAt: v1.NowUTC(),
+		}); err != nil {
+			return err
+		}
+		updated, gerr := tx.GetImpactCandidate(row.ID)
+		if gerr != nil {
+			return gerr
+		}
+		unresolved, uerr := tx.CountUnresolvedImpact(in.RunID)
+		if uerr != nil {
+			return uerr
+		}
+		view := v1.ImpactCandidateView{
+			ID: updated.ID, FeatureID: updated.FeatureID,
+			ContentDigest: updated.ContentDigest, FoundVia: updated.FoundVia,
+			Disposition:       updated.Disposition,
+			DispositionReason: updated.DispositionReason, DecidedAt: updated.DecidedAt,
+		}
+		if snapshot != nil {
+			if rec := snapshot.FeatureByID(updated.FeatureID); rec != nil {
+				view.PinnedRevision = rec.SpecRevision
+				view.Status = string(rec.Status)
+			}
+		}
+		result := v1.RecordImpactDispositionOutput{Candidate: view, Unresolved: unresolved}
+		return storeResult(tx, in.RequestID, in.RunID, hash, &out, result)
+	})
+	if err != nil {
+		return v1.RecordImpactDispositionOutput{}, err
+	}
+	return out, nil
+}
+
+// refreshManifest updates manifest entries whose canonical content changed
+// and reports the observed changes. Entries pinned without a digest are
+// seeded silently so later refreshes can detect drift.
+func (f *Foreman) refreshManifest(tx *runstore.Tx, runID string,
+	snapshot *catalog.CatalogSnapshot) ([]v1.ManifestRefresh, error) {
+	manifest, err := tx.ListManifest(runID)
+	if err != nil {
+		return nil, err
+	}
+	var refreshed []v1.ManifestRefresh
+	for _, m := range manifest {
+		path, revision, ok := recordIdentity(snapshot, m.Kind, m.RefID)
+		if !ok {
+			continue
+		}
+		current := snapshot.FileDigest(path)
+		if current == "" || m.Digest == current {
+			continue
+		}
+		if m.Digest != "" {
+			refreshed = append(refreshed, v1.ManifestRefresh{
+				Kind: m.Kind, RefID: m.RefID,
+				OldDigest: m.Digest, NewDigest: current, Revision: revision,
+			})
+		}
+		if err := tx.UpdateManifestItem(runID, m.Kind, m.RefID, revision, current); err != nil {
+			return nil, err
+		}
+	}
+	return refreshed, nil
+}
+
+// readRun loads one run with its pinned workflow definition.
+func (f *Foreman) readRun(ctx context.Context, runID string) (*runstore.Run, error) {
+	store, err := f.Store()
+	if err != nil {
+		return nil, err
+	}
+	var run *runstore.Run
+	err = store.Transaction(ctx, func(tx *runstore.Tx) error {
+		r, _, rerr := f.loadAnyRun(tx, runID)
+		if rerr != nil {
+			return rerr
+		}
+		run = r
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return run, nil
+}
+
+// readRunFeatures lists the features pinned by a run.
+func (f *Foreman) readRunFeatures(ctx context.Context, runID string) ([]runstore.RunFeature, error) {
+	store, err := f.Store()
+	if err != nil {
+		return nil, err
+	}
+	var feats []runstore.RunFeature
+	err = store.Transaction(ctx, func(tx *runstore.Tx) error {
+		var rerr error
+		feats, rerr = tx.RunFeatures(runID)
+		return rerr
+	})
+	if err != nil {
+		return nil, err
+	}
+	return feats, nil
+}
+
+// readPendingWrite loads one ledger entry.
+func (f *Foreman) readPendingWrite(ctx context.Context, opID string) (*runstore.PendingWrite, error) {
+	store, err := f.Store()
+	if err != nil {
+		return nil, err
+	}
+	var write *runstore.PendingWrite
+	err = store.Transaction(ctx, func(tx *runstore.Tx) error {
+		w, gerr := tx.GetPendingWrite(opID)
+		if gerr != nil {
+			if errors.Is(gerr, runstore.ErrNotFound) {
+				return v1.NewError(v1.CodeNotFound, "pending write %s does not exist", opID)
+			}
+			return gerr
+		}
+		write = w
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return write, nil
+}
+
+// parentOf resolves the parent commit of a proposal commit.
+func (f *Foreman) parentOf(ctx context.Context, sha string) (string, error) {
+	out, err := f.repo.GitOutput(ctx, "rev-parse", sha+"^")
+	if err != nil {
+		return "", v1.NewError(v1.CodeInternal,
+			"cannot resolve the base commit of proposal %s", shortSHA(sha))
+	}
+	return strings.TrimSpace(out), nil
+}
+
+// notConfiguredError builds the shared not-configured error.
+func notConfiguredError() error {
+	return v1.NewError(v1.CodeInvalidRequest,
+		"project is not configured; commit factory/project.yaml first")
+}
+
+// changeSetDigest covers the whole change set: identity, base and the new
+// digest of every record path. Confirmations must carry it so the owner
+// confirms exactly this content.
+func changeSetDigest(changeSetID, baseSHA string, pathDigests map[string]string) string {
+	type rec struct {
+		Path   string `json:"path"`
+		Digest string `json:"digest"`
+	}
+	records := make([]rec, 0, len(pathDigests))
+	for p, d := range pathDigests {
+		records = append(records, rec{Path: p, Digest: d})
+	}
+	sort.Slice(records, func(i, j int) bool { return records[i].Path < records[j].Path })
+	data, _ := json.Marshal(struct {
+		ChangeSetID string `json:"change_set_id"`
+		BaseSHA     string `json:"base_sha"`
+		Records     []rec  `json:"records"`
+	}{ChangeSetID: changeSetID, BaseSHA: baseSHA, Records: records})
+	return payloadHash(string(data))
+}
+
+// discoveryViews renders discovered candidates without register state.
+func discoveryViews(candidates []impact.Candidate) []v1.ImpactCandidateView {
+	views := make([]v1.ImpactCandidateView, 0, len(candidates))
+	for _, c := range candidates {
+		views = append(views, v1.ImpactCandidateView{
+			FeatureID: c.FeatureID, ContentDigest: c.Digest,
+			FoundVia: c.FoundVia, Reason: c.Reason,
+			PinnedRevision: c.PinnedRevision, Status: c.Status,
+		})
+	}
+	return views
+}
+
+// candidateView merges a register row with fresh discovery information.
+func candidateView(row *runstore.ImpactCandidate, c *impact.Candidate,
+	snapshot *catalog.CatalogSnapshot) v1.ImpactCandidateView {
+	view := v1.ImpactCandidateView{
+		ID: row.ID, FeatureID: row.FeatureID, ContentDigest: row.ContentDigest,
+		FoundVia: c.FoundVia, Reason: c.Reason,
+		Disposition: row.Disposition, DispositionReason: row.DispositionReason,
+		DecidedAt: row.DecidedAt,
+	}
+	if rec := snapshot.FeatureByID(row.FeatureID); rec != nil {
+		view.PinnedRevision = rec.SpecRevision
+		view.Status = string(rec.Status)
+	}
+	return view
+}
+
+// recordIdentity resolves a manifest entry to its canonical path and
+// current revision.
+func recordIdentity(snapshot *catalog.CatalogSnapshot, kind, refID string) (string, int, bool) {
+	switch kind {
+	case "feature":
+		if rec := snapshot.FeatureByID(refID); rec != nil {
+			return rec.Path, rec.SpecRevision, true
+		}
+	default:
+		if art := snapshot.ArtifactByID(refID); art != nil {
+			return art.Path, art.Revision, true
+		}
+	}
+	return "", 0, false
+}
+
+// describeChangedRecord maps a changed factory path to its catalog record.
+func describeChangedRecord(snapshot *catalog.CatalogSnapshot, ch gitstore.DocChange) v1.ChangedRecord {
+	status := "modified"
+	switch ch.Status {
+	case "A":
+		status = "added"
+	case "D":
+		status = "removed"
+	}
+	out := v1.ChangedRecord{Path: ch.Path, Status: status}
+	if feat := featureByPath(snapshot, ch.Path); feat != nil {
+		out.ID, out.Kind = feat.ID, "feature"
+		return out
+	}
+	if art := artifactByPath(snapshot, ch.Path); art != nil {
+		out.ID, out.Kind = art.ID, art.Kind
+		return out
+	}
+	if kind, ok := catalog.KindForPath(ch.Path); ok {
+		out.Kind = kind
+	}
+	return out
+}
+
+func featureByPath(snapshot *catalog.CatalogSnapshot, path string) *v1.FeatureRecord {
+	for _, rec := range snapshot.Features {
+		if rec.Path == path {
+			return rec
+		}
+	}
+	return nil
+}
+
+func artifactByPath(snapshot *catalog.CatalogSnapshot, path string) *v1.ArtifactRecord {
+	for _, rec := range snapshot.Artifacts {
+		if rec.Path == path {
+			return rec
+		}
+	}
+	return nil
+}
+
+// proposePayload and analyzePayload fix the idempotency hash shapes of the
+// publication and impact tools.
+type proposePayload struct {
+	ChangeSetID string            `json:"change_set_id"`
+	OperationID string            `json:"operation_id"`
+	RunID       string            `json:"run_id"`
+	Kind        string            `json:"kind"`
+	BaseSHA     string            `json:"base_sha"`
+	Records     []v1.RecordChange `json:"records"`
+}
+
+type analyzePayload struct {
+	RunID           string            `json:"run_id"`
+	FeatureIDs      []string          `json:"feature_ids"`
+	Components      []string          `json:"components"`
+	Interfaces      []string          `json:"interfaces"`
+	AcceptedSince   string            `json:"accepted_since"`
+	ProposedDigests map[string]string `json:"proposed_digests"`
+}

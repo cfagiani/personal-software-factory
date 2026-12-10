@@ -17,18 +17,18 @@ var IDPattern = regexp.MustCompile(`^[A-Za-z]+-[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // featureFront is the strict YAML shape of a feature document header.
 type featureFront struct {
-	SchemaVersion       *int       `yaml:"schema_version"`
-	ID                  string     `yaml:"id"`
-	Title               string     `yaml:"title"`
-	Status              string     `yaml:"status"`
-	SpecRevision        *int       `yaml:"spec_revision"`
-	ImplementedRevision *int       `yaml:"implemented_revision"`
-	Components          []string   `yaml:"components"`
-	DependsOn           []string   `yaml:"depends_on"`
-	Interfaces          []string   `yaml:"interfaces"`
-	Decisions           []string   `yaml:"decisions"`
-	ChangeType          string     `yaml:"change_type"`
-	ChangeRationale     string     `yaml:"change_rationale"`
+	SchemaVersion       *int     `yaml:"schema_version"`
+	ID                  string   `yaml:"id"`
+	Title               string   `yaml:"title"`
+	Status              string   `yaml:"status"`
+	SpecRevision        *int     `yaml:"spec_revision"`
+	ImplementedRevision *int     `yaml:"implemented_revision"`
+	Components          []string `yaml:"components"`
+	DependsOn           []string `yaml:"depends_on"`
+	Interfaces          []string `yaml:"interfaces"`
+	Decisions           []string `yaml:"decisions"`
+	ChangeType          string   `yaml:"change_type"`
+	ChangeRationale     string   `yaml:"change_rationale"`
 }
 
 // artifactFront is the strict YAML shape of a non-feature document header.
@@ -88,20 +88,20 @@ func ParseFeature(path string, data []byte) (*v1.FeatureRecord, *v1.Error) {
 		return nil, perr
 	}
 	rec := &v1.FeatureRecord{
-		SchemaVersion:   *fm.SchemaVersion,
-		ID:              fm.ID,
-		Title:           fm.Title,
-		Status:          status,
-		SpecRevision:    *fm.SpecRevision,
+		SchemaVersion:       *fm.SchemaVersion,
+		ID:                  fm.ID,
+		Title:               fm.Title,
+		Status:              status,
+		SpecRevision:        *fm.SpecRevision,
 		ImplementedRevision: fm.ImplementedRevision,
-		Components:      fm.Components,
-		DependsOn:       fm.DependsOn,
-		Interfaces:      fm.Interfaces,
-		Decisions:       fm.Decisions,
-		ChangeType:      v1.ChangeType(fm.ChangeType),
-		ChangeRationale: fm.ChangeRationale,
-		Body:            strings.TrimLeft(string(body), "\n"),
-		Path:            path,
+		Components:          fm.Components,
+		DependsOn:           fm.DependsOn,
+		Interfaces:          fm.Interfaces,
+		Decisions:           fm.Decisions,
+		ChangeType:          v1.ChangeType(fm.ChangeType),
+		ChangeRationale:     fm.ChangeRationale,
+		Body:                strings.TrimLeft(string(body), "\n"),
+		Path:                path,
 	}
 	return rec, nil
 }
@@ -150,23 +150,23 @@ func ParseArtifact(path, kind string, data []byte) (*v1.ArtifactRecord, *v1.Erro
 		}
 	}
 	rec := &v1.ArtifactRecord{
-		SchemaVersion: *fm.SchemaVersion,
-		ID:            fm.ID,
-		Title:         fm.Title,
-		Lifecycle:     lifecycle,
-		Revision:      *fm.Revision,
-		Scope:         fm.Scope,
-		Expires:       fm.Expires,
-		Features:      fm.Features,
-		Components:    fm.Components,
-		Interfaces:    fm.Interfaces,
-		Decisions:     fm.Decisions,
-		SupersededBy:  fm.SupersededBy,
-		ChangeType:    v1.ChangeType(fm.ChangeType),
+		SchemaVersion:   *fm.SchemaVersion,
+		ID:              fm.ID,
+		Title:           fm.Title,
+		Lifecycle:       lifecycle,
+		Revision:        *fm.Revision,
+		Scope:           fm.Scope,
+		Expires:         fm.Expires,
+		Features:        fm.Features,
+		Components:      fm.Components,
+		Interfaces:      fm.Interfaces,
+		Decisions:       fm.Decisions,
+		SupersededBy:    fm.SupersededBy,
+		ChangeType:      v1.ChangeType(fm.ChangeType),
 		ChangeRationale: fm.ChangeRationale,
-		Body:          strings.TrimLeft(string(body), "\n"),
-		Path:          path,
-		Kind:          kind,
+		Body:            strings.TrimLeft(string(body), "\n"),
+		Path:            path,
+		Kind:            kind,
 	}
 	return rec, nil
 }

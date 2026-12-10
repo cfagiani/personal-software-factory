@@ -1,0 +1,507 @@
+package foreman_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	v1 "github.com/cfagiani/personal-software-factory/contracts/v1"
+	"github.com/cfagiani/personal-software-factory/internal/foreman"
+	"github.com/cfagiani/personal-software-factory/internal/publication"
+	"github.com/cfagiani/personal-software-factory/internal/testutil"
+)
+
+// errorCode extracts the factory error code of a failed call.
+func errorCode(t *testing.T, err error) v1.ErrorCode {
+	t.Helper()
+	var de *v1.Error
+	if !errors.As(err, &de) {
+		t.Fatalf("expected a v1.Error, got %v", err)
+	}
+	return de.Code
+}
+
+func mustPropose(t *testing.T, fm *foreman.Foreman, in v1.ProposeChangeInput) v1.ProposeChangeOutput {
+	t.Helper()
+	out, err := fm.ProposeChange(context.Background(), in)
+	if err != nil {
+		t.Fatalf("propose: %v", err)
+	}
+	return out
+}
+
+func TestProposeChangeCreatesAndUpdates(t *testing.T) {
+	root, fm := newForemanRepo(t)
+	ctx := context.Background()
+	base := testutil.HeadSHA(t, root)
+
+	existingDigest := digestOfFile(t, filepath.Join(root, "factory", "features", "F-import-retries.md"))
+	out := mustPropose(t, fm, v1.ProposeChangeInput{
+		ChangeSetID: "cs-1", OperationID: "op-1", ExpectedBaseSHA: base,
+		Records: []v1.RecordChange{
+			{Path: "factory/features/F-import-retries.md",
+				Content:        "---\nschema_version: 1\nid: F-import-retries\nstatus: implemented\nspec_revision: 2\n---\n\nUpdated.\n",
+				ExpectedDigest: existingDigest},
+			{Path: "factory/decisions/D-new.md",
+				Content: "---\nschema_version: 1\nid: D-new\nlifecycle: accepted\nrevision: 1\n---\n\nNew decision.\n"},
+		},
+		RequestID: "prop-1",
+	})
+	if out.Status != "proposed" || out.ProposalCommit == "" || out.ChangeDigest == "" {
+		t.Fatalf("unexpected proposal result: %+v", out)
+	}
+	if out.Records[0].Action != "updated" || out.Records[1].Action != "created" {
+		t.Errorf("actions wrong: %+v", out.Records)
+	}
+	// The ledger entry and the proposal ref exist; canonical is untouched.
+	if got := testutil.HeadSHA(t, root); got != base {
+		t.Errorf("canonical moved during proposal: %q != %q", got, base)
+	}
+	writes, err := fm.ListPendingWrites(ctx, v1.ListPendingWritesInput{})
+	if err != nil {
+		t.Fatalf("list pending writes: %v", err)
+	}
+	if len(writes.Writes) != 1 || writes.Writes[0].OperationID != "op-1" {
+		t.Errorf("ledger entry missing: %+v", writes.Writes)
+	}
+}
+
+func TestProposeChangeRejectsStaleContent(t *testing.T) {
+	root, fm := newForemanRepo(t)
+	base := testutil.HeadSHA(t, root)
+
+	// Updating without the current digest fails closed.
+	_, err := fm.ProposeChange(context.Background(), v1.ProposeChangeInput{
+		ChangeSetID: "cs-s1", OperationID: "op-s1", ExpectedBaseSHA: base,
+		Records:   []v1.RecordChange{{Path: "factory/features/F-import-retries.md", Content: "x\n"}},
+		RequestID: "prop-s1",
+	})
+	if errorCode(t, err) != v1.CodeStaleSpec {
+		t.Fatalf("expected STALE_SPEC for a missing expected_digest, got %v", err)
+	}
+
+	// A wrong digest fails closed too.
+	_, err = fm.ProposeChange(context.Background(), v1.ProposeChangeInput{
+		ChangeSetID: "cs-s2", OperationID: "op-s2", ExpectedBaseSHA: base,
+		Records: []v1.RecordChange{{
+			Path: "factory/features/F-import-retries.md", Content: "x\n",
+			ExpectedDigest: strings.Repeat("0", 64),
+		}},
+		RequestID: "prop-s2",
+	})
+	if errorCode(t, err) != v1.CodeStaleSpec {
+		t.Fatalf("expected STALE_SPEC for a stale expected_digest, got %v", err)
+	}
+
+	// Creating a path that already exists also fails closed.
+	_, err = fm.ProposeChange(context.Background(), v1.ProposeChangeInput{
+		ChangeSetID: "cs-s3", OperationID: "op-s3", ExpectedBaseSHA: base,
+		Records:   []v1.RecordChange{{Path: "factory/features/F-import-retries.md", Content: "y\n"}},
+		RequestID: "prop-s3",
+	})
+	if errorCode(t, err) != v1.CodeStaleSpec {
+		t.Fatalf("expected STALE_SPEC for creating over an existing record, got %v", err)
+	}
+}
+
+func TestProposeChangeStaleBase(t *testing.T) {
+	root, fm := newForemanRepo(t)
+	staleBase := testutil.HeadSHA(t, root)
+	testutil.WriteFile(t, root, "drift.txt", "someone moved on\n")
+	testutil.CommitAll(t, root, "drift")
+
+	_, err := fm.ProposeChange(context.Background(), v1.ProposeChangeInput{
+		ChangeSetID: "cs-b", OperationID: "op-b", ExpectedBaseSHA: staleBase,
+		Records:   []v1.RecordChange{{Path: "factory/decisions/D-b.md", Content: "x\n"}},
+		RequestID: "prop-b",
+	})
+	if errorCode(t, err) != v1.CodeStaleSpec {
+		t.Fatalf("expected STALE_SPEC when the base moved, got %v", err)
+	}
+}
+
+func TestProposeChangeIdempotentRetry(t *testing.T) {
+	root, fm := newForemanRepo(t)
+	base := testutil.HeadSHA(t, root)
+	in := v1.ProposeChangeInput{
+		ChangeSetID: "cs-i", OperationID: "op-i", ExpectedBaseSHA: base,
+		Records:   []v1.RecordChange{{Path: "factory/decisions/D-i.md", Content: "# I\n"}},
+		RequestID: "prop-i",
+	}
+	first := mustPropose(t, fm, in)
+	second := mustPropose(t, fm, in)
+	if !second.RequestReused || second.ProposalCommit != first.ProposalCommit {
+		t.Errorf("retry not reused: %+v", second)
+	}
+}
+
+func TestProposeChangeOperationConflict(t *testing.T) {
+	root, fm := newForemanRepo(t)
+	base := testutil.HeadSHA(t, root)
+	mustPropose(t, fm, v1.ProposeChangeInput{
+		ChangeSetID: "cs-x", OperationID: "op-x", ExpectedBaseSHA: base,
+		Records:   []v1.RecordChange{{Path: "factory/decisions/D-x.md", Content: "# X\n"}},
+		RequestID: "prop-x1",
+	})
+	_, err := fm.ProposeChange(context.Background(), v1.ProposeChangeInput{
+		ChangeSetID: "cs-x", OperationID: "op-x", ExpectedBaseSHA: base,
+		Records:   []v1.RecordChange{{Path: "factory/decisions/D-x.md", Content: "# X v2\n"}},
+		RequestID: "prop-x2",
+	})
+	if errorCode(t, err) != v1.CodeConflict {
+		t.Fatalf("expected CONFLICT for a reused operation id, got %v", err)
+	}
+}
+
+func TestConfirmPublicationPublishes(t *testing.T) {
+	root, fm := newForemanRepo(t)
+	ctx := context.Background()
+	base := testutil.HeadSHA(t, root)
+	prop := mustPropose(t, fm, v1.ProposeChangeInput{
+		ChangeSetID: "cs-p", OperationID: "op-p", ExpectedBaseSHA: base,
+		Records:   []v1.RecordChange{{Path: "factory/decisions/D-p.md", Content: "# P\n"}},
+		RequestID: "prop-p",
+	})
+
+	conf := v1.ConfirmPublicationInput{
+		OperationID: "op-p", ChangeDigest: prop.ChangeDigest, RequestID: "conf-p",
+	}
+	out, err := fm.ConfirmPublication(ctx, conf)
+	if err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	if out.Status != "published" || out.Reconciled {
+		t.Fatalf("unexpected confirm result: %+v", out)
+	}
+	if got := testutil.HeadSHA(t, root); got != out.CanonicalCommit {
+		t.Errorf("canonical head %q != confirmed commit %q", got, out.CanonicalCommit)
+	}
+	if _, err := os.Stat(filepath.Join(root, "factory", "decisions", "D-p.md")); err != nil {
+		t.Errorf("published document missing: %v", err)
+	}
+
+	// A retry with the same request id returns the cached result.
+	retry, err := fm.ConfirmPublication(ctx, conf)
+	if err != nil {
+		t.Fatalf("confirm retry: %v", err)
+	}
+	if !retry.RequestReused || retry.CanonicalCommit != out.CanonicalCommit {
+		t.Errorf("confirm retry not reused: %+v", retry)
+	}
+}
+
+func TestConfirmPublicationWrongDigest(t *testing.T) {
+	root, fm := newForemanRepo(t)
+	base := testutil.HeadSHA(t, root)
+	mustPropose(t, fm, v1.ProposeChangeInput{
+		ChangeSetID: "cs-w", OperationID: "op-w", ExpectedBaseSHA: base,
+		Records:   []v1.RecordChange{{Path: "factory/decisions/D-w.md", Content: "# W\n"}},
+		RequestID: "prop-w",
+	})
+	_, err := fm.ConfirmPublication(context.Background(), v1.ConfirmPublicationInput{
+		OperationID: "op-w", ChangeDigest: strings.Repeat("f", 64), RequestID: "conf-w",
+	})
+	if errorCode(t, err) != v1.CodeInvalidRequest {
+		t.Fatalf("expected INVALID_REQUEST for a wrong change digest, got %v", err)
+	}
+}
+
+func TestConfirmPublicationStaleCanonical(t *testing.T) {
+	root, fm := newForemanRepo(t)
+	base := testutil.HeadSHA(t, root)
+	prop := mustPropose(t, fm, v1.ProposeChangeInput{
+		ChangeSetID: "cs-st", OperationID: "op-st", ExpectedBaseSHA: base,
+		Records:   []v1.RecordChange{{Path: "factory/decisions/D-st.md", Content: "# ST\n"}},
+		RequestID: "prop-st",
+	})
+	// Someone else publishes first.
+	testutil.WriteFile(t, root, "other.txt", "concurrent\n")
+	testutil.CommitAll(t, root, "concurrent publication")
+
+	_, err := fm.ConfirmPublication(context.Background(), v1.ConfirmPublicationInput{
+		OperationID: "op-st", ChangeDigest: prop.ChangeDigest, RequestID: "conf-st",
+	})
+	if errorCode(t, err) != v1.CodeStaleSpec {
+		t.Fatalf("expected STALE_SPEC when the canonical branch moved, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "factory", "decisions", "D-st.md")); !os.IsNotExist(err) {
+		t.Error("stale confirmation leaked its document into the worktree")
+	}
+}
+
+func TestConfirmPublicationLostAckReplay(t *testing.T) {
+	root, fm := newForemanRepo(t)
+	ctx := context.Background()
+	base := testutil.HeadSHA(t, root)
+	prop := mustPropose(t, fm, v1.ProposeChangeInput{
+		ChangeSetID: "cs-la", OperationID: "op-la", ExpectedBaseSHA: base,
+		Records:   []v1.RecordChange{{Path: "factory/decisions/D-la.md", Content: "# LA\n"}},
+		RequestID: "prop-la",
+	})
+	first, err := fm.ConfirmPublication(ctx, v1.ConfirmPublicationInput{
+		OperationID: "op-la", ChangeDigest: prop.ChangeDigest, RequestID: "conf-la1",
+	})
+	if err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+
+	// The acknowledgment is lost: a replay with a NEW request id after the
+	// acknowledgment must reconcile against the canonical history instead of
+	// publishing twice.
+	if _, err := fm.AckWrite(ctx, v1.AckWriteInput{OperationID: "op-la", RequestID: "ack-la"}); err != nil {
+		t.Fatalf("ack: %v", err)
+	}
+	replay, err := fm.ConfirmPublication(ctx, v1.ConfirmPublicationInput{
+		OperationID: "op-la", ChangeDigest: prop.ChangeDigest, RequestID: "conf-la2",
+	})
+	if err != nil {
+		t.Fatalf("confirm replay after ack: %v", err)
+	}
+	if !replay.Reconciled || replay.Status != "acknowledged" {
+		t.Errorf("expected a reconciled acknowledged result, got %+v", replay)
+	}
+	if replay.CanonicalCommit != first.CanonicalCommit {
+		t.Errorf("reconciled commit %q != first %q", replay.CanonicalCommit, first.CanonicalCommit)
+	}
+	// The proposal ref is released after acknowledgment.
+	if out, err := testutil.GitTry(root, "show-ref", "--verify", "refs/factory/proposal/cs-la"); err == nil {
+		t.Error("proposal ref survived the acknowledgment:", out)
+	}
+}
+
+func TestAnalyzeImpactRegistersCandidates(t *testing.T) {
+	root, fm := newForemanRepo(t)
+	ctx := context.Background()
+	run := startFeatureRun(t, fm, "start-1", "F-import-retries")
+
+	// Publish a decision change through the full proposal flow.
+	base := testutil.HeadSHA(t, root)
+	decisionPath := filepath.Join(root, "factory", "decisions", "D-cancellation-order.md")
+	prop := mustPropose(t, fm, v1.ProposeChangeInput{
+		ChangeSetID: "cs-imp", OperationID: "op-imp", ExpectedBaseSHA: base,
+		Records: []v1.RecordChange{{
+			Path:           "factory/decisions/D-cancellation-order.md",
+			Content:        "---\nschema_version: 1\nid: D-cancellation-order\ntitle: Cancellation stops scheduled retries\nlifecycle: accepted\nrevision: 2\nfeatures: [F-export-cancel]\n---\n\nCancelling a parent job also cancels every scheduled retry window.\n",
+			ExpectedDigest: digestOfFile(t, decisionPath),
+		}},
+		RequestID: "prop-imp",
+	})
+	if _, err := fm.ConfirmPublication(ctx, v1.ConfirmPublicationInput{
+		OperationID: "op-imp", ChangeDigest: prop.ChangeDigest, RequestID: "conf-imp",
+	}); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+
+	out, err := fm.AnalyzeImpact(ctx, v1.AnalyzeImpactInput{RunID: run.RunID, RequestID: "ana-1"})
+	if err != nil {
+		t.Fatalf("analyze: %v", err)
+	}
+	if len(out.ChangedRecords) == 0 || out.ChangedRecords[0].ID != "D-cancellation-order" {
+		t.Errorf("changed decision not reported: %+v", out.ChangedRecords)
+	}
+	byFeature := map[string]v1.ImpactCandidateView{}
+	for _, c := range out.Candidates {
+		byFeature[c.FeatureID] = c
+	}
+	for _, id := range []string{"F-export-cancel", "F-import-retries", "F-job-queue"} {
+		c, ok := byFeature[id]
+		if !ok {
+			t.Errorf("candidate %s missing: %+v", id, out.Candidates)
+			continue
+		}
+		if c.ID == "" || c.FoundVia == "" || c.Reason == "" {
+			t.Errorf("candidate %s incomplete: %+v", id, c)
+		}
+	}
+	if out.Unresolved != len(out.Candidates) {
+		t.Errorf("unresolved %d != candidates %d", out.Unresolved, len(out.Candidates))
+	}
+
+	// Resolve one candidate; the register keeps the decision.
+	jobQ := byFeature["F-job-queue"]
+	disp, err := fm.RecordImpactDisposition(ctx, v1.RecordImpactDispositionInput{
+		RunID: run.RunID, CandidateID: jobQ.ID,
+		Disposition: v1.DispositionNoImpact,
+		Reason:      "queue depth is unaffected by the retry window change",
+		RequestID:   "disp-1",
+	})
+	if err != nil {
+		t.Fatalf("disposition: %v", err)
+	}
+	if disp.Unresolved != len(out.Candidates)-1 {
+		t.Errorf("unresolved after disposition = %d, want %d", disp.Unresolved, len(out.Candidates)-1)
+	}
+
+	// Re-analysis under unchanged content keeps the disposition.
+	again, err := fm.AnalyzeImpact(ctx, v1.AnalyzeImpactInput{RunID: run.RunID, RequestID: "ana-2"})
+	if err != nil {
+		t.Fatalf("re-analyze: %v", err)
+	}
+	for _, c := range again.Candidates {
+		if c.FeatureID == "F-job-queue" && c.Disposition != string(v1.DispositionNoImpact) {
+			t.Errorf("disposition lost on re-analysis: %+v", c)
+		}
+	}
+	if again.Unresolved != len(out.Candidates)-1 {
+		t.Errorf("unresolved after re-analysis = %d, want %d", again.Unresolved, len(out.Candidates)-1)
+	}
+
+	// A proposed new digest reopens the register entry.
+	reopened, err := fm.AnalyzeImpact(ctx, v1.AnalyzeImpactInput{
+		RunID: run.RunID, RequestID: "ana-3",
+		ProposedDigests: map[string]string{"F-job-queue": strings.Repeat("a", 64)},
+	})
+	if err != nil {
+		t.Fatalf("reopen analyze: %v", err)
+	}
+	if reopened.Unresolved != len(out.Candidates) {
+		t.Errorf("proposed digest did not reopen an entry: unresolved = %d, want %d",
+			reopened.Unresolved, len(out.Candidates))
+	}
+}
+
+func TestAnalyzeImpactStateless(t *testing.T) {
+	_, fm := newForemanRepo(t)
+	out, err := fm.AnalyzeImpact(context.Background(), v1.AnalyzeImpactInput{
+		FeatureIDs: []string{"F-import-retries"}, RequestID: "ana-free",
+	})
+	if err != nil {
+		t.Fatalf("stateless analyze: %v", err)
+	}
+	if out.RunID != "" || out.Unresolved != 0 {
+		t.Errorf("stateless analysis must not touch the register: %+v", out)
+	}
+	found := false
+	for _, c := range out.Candidates {
+		if c.FeatureID == "F-export-cancel" {
+			found = true
+			if c.ID != "" {
+				t.Errorf("stateless candidates must not carry register IDs: %+v", c)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("graph candidate missing: %+v", out.Candidates)
+	}
+}
+
+func TestAnalyzeImpactRefreshesManifest(t *testing.T) {
+	root, fm := newForemanRepo(t)
+	run := startFeatureRun(t, fm, "start-m", "F-import-retries")
+
+	// The pinned feature document changes on the canonical branch.
+	featPath := filepath.Join(root, "factory", "features", "F-import-retries.md")
+	data, err := os.ReadFile(featPath)
+	if err != nil {
+		t.Fatalf("read feature: %v", err)
+	}
+	if err := os.WriteFile(featPath, append(data, []byte("\nRetries are now bounded.\n")...), 0o644); err != nil {
+		t.Fatalf("write feature: %v", err)
+	}
+	testutil.CommitAll(t, root, "feature edit")
+
+	out, err := fm.AnalyzeImpact(context.Background(), v1.AnalyzeImpactInput{
+		RunID: run.RunID, RequestID: "ana-m",
+	})
+	if err != nil {
+		t.Fatalf("analyze: %v", err)
+	}
+	var refresh *v1.ManifestRefresh
+	for i := range out.RefreshedManifest {
+		if out.RefreshedManifest[i].Kind == "feature" && out.RefreshedManifest[i].RefID == "F-import-retries" {
+			refresh = &out.RefreshedManifest[i]
+		}
+	}
+	if refresh == nil {
+		t.Fatalf("manifest refresh missing: %+v", out.RefreshedManifest)
+	}
+	if refresh.OldDigest == refresh.NewDigest || refresh.NewDigest == "" {
+		t.Errorf("refresh digests wrong: %+v", refresh)
+	}
+
+	// A second analysis sees no drift.
+	again, err := fm.AnalyzeImpact(context.Background(), v1.AnalyzeImpactInput{
+		RunID: run.RunID, RequestID: "ana-m2",
+	})
+	if err != nil {
+		t.Fatalf("second analyze: %v", err)
+	}
+	for _, r := range again.RefreshedManifest {
+		if r.RefID == "F-import-retries" {
+			t.Errorf("second analysis refreshed again: %+v", r)
+		}
+	}
+}
+
+func TestRecordImpactDispositionValidation(t *testing.T) {
+	_, fm := newForemanRepo(t)
+	ctx := context.Background()
+	run := startFeatureRun(t, fm, "start-d", "F-import-retries")
+	out, err := fm.AnalyzeImpact(ctx, v1.AnalyzeImpactInput{RunID: run.RunID, RequestID: "ana-d"})
+	if err != nil {
+		t.Fatalf("analyze: %v", err)
+	}
+	cand := out.Candidates[0]
+
+	cases := []struct {
+		name string
+		in   v1.RecordImpactDispositionInput
+		code v1.ErrorCode
+	}{
+		{"unknown disposition", v1.RecordImpactDispositionInput{
+			RunID: run.RunID, CandidateID: cand.ID, Disposition: "banana",
+			Reason: "x", RequestID: "d-1"}, v1.CodeInvalidRequest},
+		{"missing reason", v1.RecordImpactDispositionInput{
+			RunID: run.RunID, CandidateID: cand.ID,
+			Disposition: v1.DispositionNoImpact, RequestID: "d-2"}, v1.CodeInvalidRequest},
+		{"foreign run", v1.RecordImpactDispositionInput{
+			RunID: "other-run", CandidateID: cand.ID,
+			Disposition: v1.DispositionNoImpact, Reason: "x", RequestID: "d-3"}, v1.CodeInvalidRequest},
+		{"unknown candidate", v1.RecordImpactDispositionInput{
+			RunID: run.RunID, CandidateID: "no-such",
+			Disposition: v1.DispositionNoImpact, Reason: "x", RequestID: "d-4"}, v1.CodeNotFound},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := fm.RecordImpactDisposition(ctx, tc.in)
+			if errorCode(t, err) != tc.code {
+				t.Errorf("code = %v, want %v (err %v)", errorCode(t, err), tc.code, err)
+			}
+		})
+	}
+
+	// The happy path is idempotent under the same request id.
+	in := v1.RecordImpactDispositionInput{
+		RunID: run.RunID, CandidateID: cand.ID,
+		Disposition: v1.DispositionImplementationOnly,
+		Reason:      "worker retry loop needs the new bound",
+		RequestID:   "d-ok",
+	}
+	first, err := fm.RecordImpactDisposition(ctx, in)
+	if err != nil {
+		t.Fatalf("disposition: %v", err)
+	}
+	if first.Candidate.Disposition != string(v1.DispositionImplementationOnly) {
+		t.Errorf("disposition not recorded: %+v", first.Candidate)
+	}
+	retry, err := fm.RecordImpactDisposition(ctx, in)
+	if err != nil {
+		t.Fatalf("disposition retry: %v", err)
+	}
+	if !retry.RequestReused {
+		t.Error("disposition retry not reused")
+	}
+}
+
+// digestOfFile returns the sha256 digest of a file on disk.
+func digestOfFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return publication.Digest(string(data))
+}

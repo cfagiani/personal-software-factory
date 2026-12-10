@@ -617,12 +617,17 @@ func (tx *Tx) LogEvent(runID, kind, payload string) error {
 	return err
 }
 
-// InsertPendingWrite stores a publication ledger entry.
+// InsertPendingWrite stores a publication ledger entry. An empty RunID is
+// stored as NULL, since the column references the run table.
 func (tx *Tx) InsertPendingWrite(pw PendingWrite) error {
+	var runID any
+	if pw.RunID != "" {
+		runID = pw.RunID
+	}
 	_, err := tx.tx.Exec(`INSERT INTO pending_write
 		(id, run_id, project_id, kind, proposal_ref, paths, expected_digests, status, created_at)
 		VALUES (?,?,?,?,?,?,?,?,?)`,
-		pw.ID, pw.RunID, pw.ProjectID, pw.Kind, pw.ProposalRef, pw.Paths, pw.ExpectedDigests,
+		pw.ID, runID, pw.ProjectID, pw.Kind, pw.ProposalRef, pw.Paths, pw.ExpectedDigests,
 		pw.Status, pw.CreatedAt)
 	return err
 }
@@ -736,6 +741,80 @@ func (tx *Tx) InsertImpactCandidate(c ImpactCandidate) error {
 	return err
 }
 
+// InsertImpactCandidateNew stores one examined candidate and reports
+// whether the row is new. A repeated (run, feature, content digest) visit
+// keeps the earlier disposition, while a changed content digest opens a new
+// register entry that starts unresolved.
+func (tx *Tx) InsertImpactCandidateNew(c ImpactCandidate) (bool, error) {
+	res, err := tx.tx.Exec(`INSERT OR IGNORE INTO impact_candidate
+		(id, run_id, feature_id, content_digest, found_via, inspected_at)
+		VALUES (?,?,?,?,?,?)`,
+		c.ID, c.RunID, c.FeatureID, c.ContentDigest, c.FoundVia, c.InspectedAt)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// GetImpactCandidate loads one register entry by ID.
+func (tx *Tx) GetImpactCandidate(id string) (*ImpactCandidate, error) {
+	row := tx.tx.QueryRow(`SELECT id, run_id, feature_id, content_digest, found_via, inspected_at,
+		disposition, disposition_reason, decided_at
+		FROM impact_candidate WHERE id = ?`, id)
+	return scanImpactCandidate(row)
+}
+
+// GetImpactCandidateByKey loads the register entry of a feature visit keyed
+// by content digest.
+func (tx *Tx) GetImpactCandidateByKey(runID, featureID, contentDigest string) (*ImpactCandidate, error) {
+	row := tx.tx.QueryRow(`SELECT id, run_id, feature_id, content_digest, found_via, inspected_at,
+		disposition, disposition_reason, decided_at
+		FROM impact_candidate WHERE run_id = ? AND feature_id = ? AND content_digest = ?`,
+		runID, featureID, contentDigest)
+	return scanImpactCandidate(row)
+}
+
+func scanImpactCandidate(row *sql.Row) (*ImpactCandidate, error) {
+	var c ImpactCandidate
+	err := row.Scan(&c.ID, &c.RunID, &c.FeatureID, &c.ContentDigest, &c.FoundVia,
+		&c.InspectedAt, &c.Disposition, &c.DispositionReason, &c.DecidedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+// CountUnresolvedImpact counts register entries without a disposition.
+func (tx *Tx) CountUnresolvedImpact(runID string) (int, error) {
+	var n int
+	err := tx.tx.QueryRow(`SELECT COUNT(*) FROM impact_candidate
+		WHERE run_id = ? AND disposition = ''`, runID).Scan(&n)
+	return n, err
+}
+
+// ImpactDispositionEntry is one recorded review decision.
+type ImpactDispositionEntry struct {
+	ID          string
+	RunID       string
+	CandidateID string
+	Disposition string
+	Reason      string
+	DecidedAt   string
+}
+
+// InsertImpactDispositionEntry appends the review history of a run.
+func (tx *Tx) InsertImpactDispositionEntry(e ImpactDispositionEntry) error {
+	_, err := tx.tx.Exec(`INSERT INTO impact_disposition
+		(id, run_id, candidate_id, disposition, reason, decided_at)
+		VALUES (?,?,?,?,?,?)`,
+		e.ID, e.RunID, e.CandidateID, e.Disposition, e.Reason, e.DecidedAt)
+	return err
+}
+
 // ListImpactCandidates lists the impact register of a run.
 func (tx *Tx) ListImpactCandidates(runID string) ([]ImpactCandidate, error) {
 	rows, err := tx.tx.Query(`SELECT id, run_id, feature_id, content_digest, found_via, inspected_at,
@@ -788,6 +867,15 @@ func (tx *Tx) ListManifest(runID string) ([]ManifestItem, error) {
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// UpdateManifestItem refreshes one pinned manifest entry against the
+// current canonical content.
+func (tx *Tx) UpdateManifestItem(runID, kind, refID string, revision int, digest string) error {
+	_, err := tx.tx.Exec(`UPDATE manifest_item SET revision = ?, digest = ?
+		WHERE run_id = ? AND kind = ? AND ref_id = ?`,
+		revision, digest, runID, kind, refID)
+	return err
 }
 
 // RunsByComponent returns run IDs whose manifest pins the component.

@@ -51,10 +51,15 @@ func GitTry(dir string, args ...string) (string, error) {
 }
 
 // NewRepo creates a temporary Git repository with one commit on branch main.
+// A repository-local identity is configured so that commits made by product
+// code (which must not depend on test environment variables) stay hermetic
+// even with GIT_CONFIG_GLOBAL disabled.
 func NewRepo(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	Git(t, dir, "init", "-b", "main", ".")
+	Git(t, dir, "config", "user.name", "factory-test")
+	Git(t, dir, "config", "user.email", "factory-test@example.com")
 	WriteFile(t, dir, "README.md", "# factory test repository\n")
 	CommitAll(t, dir, "initial commit")
 	return dir
@@ -103,8 +108,8 @@ func HeadSHA(t *testing.T, root string) string {
 
 var (
 	buildMu   sync.Mutex
-	buildDir  string                  // shared output dir; outlives tests on purpose
-	buildOnce = map[string]string{}   // key -> binary path
+	buildDir  string                // shared output dir; outlives tests on purpose
+	buildOnce = map[string]string{} // key -> binary path
 )
 
 // BuildFactoryMCP compiles cmd/factory-mcp once per module and returns the

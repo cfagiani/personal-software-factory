@@ -142,10 +142,10 @@ func (c *Catalog) historicalArtifact(ctx context.Context, rec *v1.ArtifactRecord
 
 // matchReason describes where a search term was found.
 type searchHit struct {
-	match  v1.SearchMatch
-	prio   int
-	kind   string
-	id     string
+	match v1.SearchMatch
+	prio  int
+	kind  string
+	id    string
 }
 
 // SearchMemory answers the search_memory tool with substring matches over
@@ -202,7 +202,7 @@ func (c *Catalog) SearchMemory(ctx context.Context, in v1.SearchMemoryInput) (v1
 	}
 	for _, rec := range snap.Deliveries {
 		if m, ok := matchDelivery(rec, needle); ok {
-			m.Kind, m.ID, m.Title = "delivery", rec.ChangeID, "Delivery " + rec.ChangeID
+			m.Kind, m.ID, m.Title = "delivery", rec.ChangeID, "Delivery "+rec.ChangeID
 			m.Path = rec.Path
 			add(searchHit{match: m, prio: matchPriority(m.Reason), kind: "delivery", id: rec.ChangeID})
 		}

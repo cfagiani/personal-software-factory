@@ -386,11 +386,11 @@ func TestSearchMemory(t *testing.T) {
 
 func TestCatalogErrorsNameOffendingPaths(t *testing.T) {
 	cases := map[string][]string{
-		"missing-status":          {"factory/features/F-x.md"},
-		"duplicate-id":            {"factory/features/F-dup-a.md", "factory/features/F-dup-b.md"},
-		"contradictory-revision":  {"factory/features/F-x.md"},
-		"bad-frontmatter":         {"factory/features/F-x.md"},
-		"bad-yaml":                {"factory/features/F-x.md"},
+		"missing-status":         {"factory/features/F-x.md"},
+		"duplicate-id":           {"factory/features/F-dup-a.md", "factory/features/F-dup-b.md"},
+		"contradictory-revision": {"factory/features/F-x.md"},
+		"bad-frontmatter":        {"factory/features/F-x.md"},
+		"bad-yaml":               {"factory/features/F-x.md"},
 	}
 	for name, wantPaths := range cases {
 		t.Run(name, func(t *testing.T) {

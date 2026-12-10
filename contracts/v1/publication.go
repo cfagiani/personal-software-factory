@@ -1,0 +1,79 @@
+package v1
+
+// RecordChange is one document change inside a proposed change set.
+type RecordChange struct {
+	// Path is a repository-relative catalog path under factory/.
+	Path string `json:"path"`
+	// Content is the full new file content.
+	Content string `json:"content"`
+	// ExpectedDigest is the sha256 of the current canonical content at the
+	// path. It must be empty exactly when the path does not exist yet, so a
+	// proposal either creates a new document or updates a known revision.
+	ExpectedDigest string `json:"expected_digest,omitempty"`
+}
+
+// ProposeChangeInput prepares a docs-only change set.
+type ProposeChangeInput struct {
+	// ChangeSetID names the change set; the proposal ref is derived from
+	// it and stays reachable until the publication is acknowledged.
+	ChangeSetID string `json:"change_set_id"`
+	// OperationID is the publication ledger ID. Retries must reuse it.
+	OperationID string `json:"operation_id"`
+	// RunID optionally links the ledger entry to a run.
+	RunID string `json:"run_id,omitempty"`
+	// Kind classifies the ledger entry, for example docs or delivery.
+	Kind string `json:"kind,omitempty"`
+	// ExpectedBaseSHA is the canonical commit the proposal was prepared
+	// against. Publication fails safely when the canonical branch moved.
+	ExpectedBaseSHA string         `json:"expected_base_sha"`
+	Records         []RecordChange `json:"records"`
+	RequestID       string         `json:"request_id"`
+}
+
+// ProposedRecord is one prepared document change with its new digest.
+type ProposedRecord struct {
+	Path   string `json:"path"`
+	Action string `json:"action"` // created or updated
+	Digest string `json:"digest"`
+}
+
+// ProposeChangeOutput describes the prepared proposal commit.
+type ProposeChangeOutput struct {
+	OperationID    string `json:"operation_id"`
+	ChangeSetID    string `json:"change_set_id"`
+	ProposalCommit string `json:"proposal_commit"`
+	ProposalRef    string `json:"proposal_ref"`
+	// ChangeDigest covers the whole change set; confirming a publication
+	// must carry it so the owner confirms exactly this content.
+	ChangeDigest  string           `json:"change_digest"`
+	BaseSHA       string           `json:"base_sha"`
+	Records       []ProposedRecord `json:"records"`
+	Status        string           `json:"status"`
+	RequestReused bool             `json:"request_reused,omitempty"`
+}
+
+// ConfirmPublicationInput confirms a prepared change set for publication.
+type ConfirmPublicationInput struct {
+	OperationID string `json:"operation_id"`
+	// ChangeDigest must match the digest returned by the proposal step;
+	// the confirmation is recorded against the exact change content.
+	ChangeDigest string `json:"change_digest"`
+	RequestID    string `json:"request_id"`
+}
+
+// ConfirmPublicationOutput reports the publication result.
+type ConfirmPublicationOutput struct {
+	OperationID string `json:"operation_id"`
+	// Status is published when the canonical branch carries the change, or
+	// pending when the change awaits confirmation on the canonical branch
+	// through the repository's normal merge process.
+	Status string `json:"status"`
+	// CanonicalCommit is the canonical commit carrying the operation ID.
+	CanonicalCommit string `json:"canonical_commit"`
+	// Reconciled is true when the canonical branch already carried the
+	// operation before this call, for example after a lost acknowledgment.
+	Reconciled bool `json:"reconciled,omitempty"`
+	// ProposalCommit is the prepared change commit that was published.
+	ProposalCommit string `json:"proposal_commit,omitempty"`
+	RequestReused  bool   `json:"request_reused,omitempty"`
+}

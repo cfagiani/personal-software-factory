@@ -2,7 +2,9 @@ package catalog
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -15,10 +17,10 @@ import (
 
 // Default and maximum page sizes for queries.
 const (
-	defaultListLimit  = 50
-	maxListLimit      = 500
+	defaultListLimit   = 50
+	maxListLimit       = 500
 	defaultSearchLimit = 20
-	maxSearchLimit    = 100
+	maxSearchLimit     = 100
 )
 
 // DocumentError records one malformed catalog document.
@@ -30,9 +32,14 @@ type DocumentError struct {
 // CatalogSnapshot is the fully parsed catalog at one resolved source: a
 // canonical Git commit or the calling worktree.
 type CatalogSnapshot struct {
-	Commit     string
-	Ref        string
-	View       v1.View
+	Commit string
+	Ref    string
+	View   v1.View
+	// Files holds the raw factory/ file bytes keyed by repository-relative
+	// path. Content digests are computed over these bytes so that catalog,
+	// manifest and impact register comparisons stay consistent. The map is
+	// treated as immutable by the parser and its consumers.
+	Files      map[string][]byte
 	Features   []*v1.FeatureRecord
 	Artifacts  []*v1.ArtifactRecord
 	Deliveries []*v1.DeliveryRecord
@@ -41,6 +48,17 @@ type CatalogSnapshot struct {
 	featuresByID map[string]*v1.FeatureRecord
 	artifactIDs  map[string]*v1.ArtifactRecord
 	deliveryIDs  map[string]*v1.DeliveryRecord
+}
+
+// FileDigest returns the sha256 hex digest of one file's raw content, or
+// the empty string when the snapshot does not contain the path.
+func (s *CatalogSnapshot) FileDigest(path string) string {
+	data, ok := s.Files[path]
+	if !ok {
+		return ""
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
 
 // FeatureByID returns the feature with the given ID, or nil.
@@ -152,6 +170,7 @@ func ParseFiles(files map[string][]byte, commit, ref string, view v1.View) *Cata
 		Commit:       commit,
 		Ref:          ref,
 		View:         view,
+		Files:        files,
 		featuresByID: map[string]*v1.FeatureRecord{},
 		artifactIDs:  map[string]*v1.ArtifactRecord{},
 		deliveryIDs:  map[string]*v1.DeliveryRecord{},

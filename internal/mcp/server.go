@@ -28,19 +28,23 @@ const (
 // Tool names exposed on the transport. Host adapters map these to their own
 // discovery files; the contracts themselves are transport-independent.
 const (
-	ToolFactoryInfo       = "factory_info"
-	ToolListFeatures      = "list_features"
-	ToolGetRecord         = "get_record"
-	ToolSearchMemory      = "search_memory"
-	ToolStartRun          = "start_run"
-	ToolFindRuns          = "find_runs"
-	ToolGetRun            = "get_run"
-	ToolClaimStep         = "claim_step"
-	ToolSaveCheckpoint    = "save_checkpoint"
-	ToolSubmitResult      = "submit_result"
-	ToolResolveBlocker    = "resolve_blocker"
-	ToolListPendingWrites = "list_pending_writes"
-	ToolAckWrite          = "ack_write"
+	ToolFactoryInfo        = "factory_info"
+	ToolListFeatures       = "list_features"
+	ToolGetRecord          = "get_record"
+	ToolSearchMemory       = "search_memory"
+	ToolStartRun           = "start_run"
+	ToolFindRuns           = "find_runs"
+	ToolGetRun             = "get_run"
+	ToolClaimStep          = "claim_step"
+	ToolSaveCheckpoint     = "save_checkpoint"
+	ToolSubmitResult       = "submit_result"
+	ToolResolveBlocker     = "resolve_blocker"
+	ToolListPendingWrites  = "list_pending_writes"
+	ToolAckWrite           = "ack_write"
+	ToolAnalyzeImpact      = "analyze_impact"
+	ToolRecordDisposition  = "record_impact_disposition"
+	ToolProposeChange      = "propose_change"
+	ToolConfirmPublication = "confirm_publication"
 )
 
 // Services bundles the dependencies tool handlers dispatch into.
@@ -202,6 +206,22 @@ func registerRunTools(server *sdk.Server, svc *Services) {
 	bindRun(server, svc, ToolAckWrite, "Acknowledge one publication operation after Git confirms it on the canonical branch.",
 		func(ctx context.Context, fm *foreman.Foreman, in v1.AckWriteInput) (v1.AckWriteOutput, error) {
 			return fm.AckWrite(ctx, in)
+		})
+	bindRun(server, svc, ToolAnalyzeImpact, "Discover the features an accepted change may affect via reference graph and lexical matching; register candidates in the run and refresh its manifest.",
+		func(ctx context.Context, fm *foreman.Foreman, in v1.AnalyzeImpactInput) (v1.AnalyzeImpactOutput, error) {
+			return fm.AnalyzeImpact(ctx, in)
+		})
+	bindRun(server, svc, ToolRecordDisposition, "Record the review decision for one impact candidate; the reason must explain the classification.",
+		func(ctx context.Context, fm *foreman.Foreman, in v1.RecordImpactDispositionInput) (v1.RecordImpactDispositionOutput, error) {
+			return fm.RecordImpactDisposition(ctx, in)
+		})
+	bindRun(server, svc, ToolProposeChange, "Prepare a docs-only change set as a commit in the dedicated publication worktree, checked against the current canonical content.",
+		func(ctx context.Context, fm *foreman.Foreman, in v1.ProposeChangeInput) (v1.ProposeChangeOutput, error) {
+			return fm.ProposeChange(ctx, in)
+		})
+	bindRun(server, svc, ToolConfirmPublication, "Publish a confirmed change set to the canonical branch; replays after a lost acknowledgment recognize the accepted commit.",
+		func(ctx context.Context, fm *foreman.Foreman, in v1.ConfirmPublicationInput) (v1.ConfirmPublicationOutput, error) {
+			return fm.ConfirmPublication(ctx, in)
 		})
 }
 

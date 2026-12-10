@@ -304,3 +304,32 @@ type AckWriteOutput struct {
 	CanonicalCommit string `json:"canonical_commit,omitempty"`
 	RequestReused   bool   `json:"request_reused,omitempty"`
 }
+
+// ClaimFeaturesInput collects the feature claims of a run onto the affected
+// implementation features. The revision line uses it to own every feature
+// its coordinated plan will change, atomically.
+type ClaimFeaturesInput struct {
+	RunID      string   `json:"run_id"`
+	FeatureIDs []string `json:"feature_ids"`
+	// Transfer explicitly takes the claims of the listed features from
+	// their current owning run. The original run keeps its history, branch
+	// and SHA. Without the explicit transfer, a live claim of another run
+	// blocks the whole collection with BLOCKED_BY_RUN.
+	Transfer  []string `json:"transfer,omitempty"`
+	RequestID string   `json:"request_id"`
+}
+
+// ClaimFeaturesOutput reports the collected claims.
+type ClaimFeaturesOutput struct {
+	Claims        []FeatureClaim `json:"claims"`
+	Transferred   []string       `json:"transferred,omitempty"`
+	RequestReused bool           `json:"request_reused,omitempty"`
+}
+
+// FeatureClaim is one collected feature claim.
+type FeatureClaim struct {
+	FeatureID  string `json:"feature_id"`
+	RunID      string `json:"run_id"`
+	Generation int64  `json:"generation"`
+	Worktree   string `json:"worktree,omitempty"`
+}

@@ -468,17 +468,21 @@ func (f *Foreman) SubmitResult(ctx context.Context, in v1.SubmitResultInput) (v1
 			return err
 		}
 
-		// Validate required outputs before any side effect.
-		var missing []string
-		for _, name := range step.RequiredOutputs {
-			if value, ok := in.Outputs[name]; !ok || value == nil || value == "" {
-				missing = append(missing, name)
+		// Validate required outputs before any side effect. A blocked
+		// submission carries no meaningful outputs, so the step's outputs
+		// are not demanded while it pauses.
+		if in.Blocker == nil {
+			var missing []string
+			for _, name := range step.RequiredOutputs {
+				if value, ok := in.Outputs[name]; !ok || value == nil || value == "" {
+					missing = append(missing, name)
+				}
 			}
-		}
-		if len(missing) > 0 {
-			return v1.NewError(v1.CodeInvalidRequest,
-				"step %q is missing required outputs: %s", step.ID, strings.Join(missing, ", ")).
-				WithDetails(map[string]any{"missing_outputs": missing})
+			if len(missing) > 0 {
+				return v1.NewError(v1.CodeInvalidRequest,
+					"step %q is missing required outputs: %s", step.ID, strings.Join(missing, ", ")).
+					WithDetails(map[string]any{"missing_outputs": missing})
+			}
 		}
 
 		now := v1.NowUTC()
@@ -1033,6 +1037,8 @@ func markReused(out any) {
 	case *v1.AnalyzeImpactOutput:
 		o.RequestReused = true
 	case *v1.RecordImpactDispositionOutput:
+		o.RequestReused = true
+	case *v1.ClaimFeaturesOutput:
 		o.RequestReused = true
 	}
 }

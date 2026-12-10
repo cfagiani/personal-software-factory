@@ -3,7 +3,10 @@
 // workflows mean: a buildable definition, a plan covering every acceptance
 // criterion, a checkpointed implementation, criterion evidence and a close
 // that can only advance a feature whose verified commit reached the
-// canonical branch without a newer specification appearing.
+// canonical branch without a newer specification appearing. The revision
+// line adds baseline capture, a closed impact queue, atomic feature
+// ownership, batched spec publication and a closeout whose stale evidence
+// can never advance a feature.
 //
 // All Git, catalog and run-file reads happen before the submission
 // transaction starts, never inside it.
@@ -64,16 +67,18 @@ func (f *Foreman) submitPreflight(ctx context.Context, in v1.SubmitResultInput) 
 		if ferr := f.fenceGeneration(tx, r, in.Generation); ferr != nil {
 			return ferr
 		}
-		var missing []string
-		for _, name := range step.RequiredOutputs {
-			if _, ok := in.Outputs[name]; !ok {
-				missing = append(missing, name)
+		if in.Blocker == nil {
+			var missing []string
+			for _, name := range step.RequiredOutputs {
+				if _, ok := in.Outputs[name]; !ok {
+					missing = append(missing, name)
+				}
 			}
-		}
-		if len(missing) > 0 {
-			return v1.NewError(v1.CodeInvalidRequest,
-				"step %q is missing required outputs: %s", step.ID, strings.Join(missing, ", ")).
-				WithDetails(map[string]any{"missing_outputs": missing})
+			if len(missing) > 0 {
+				return v1.NewError(v1.CodeInvalidRequest,
+					"step %q is missing required outputs: %s", step.ID, strings.Join(missing, ", ")).
+					WithDetails(map[string]any{"missing_outputs": missing})
+			}
 		}
 		run, def = r, *d
 		return nil
@@ -104,8 +109,10 @@ func (f *Foreman) validateStepSemantics(ctx context.Context, store *runstore.Sto
 		return f.checkProjectDefinitionStep(snapshot, step.ID, in.Outputs)
 	case "feature-implementation":
 		return f.checkFeatureImplementationStep(ctx, store, run, snapshot, step.ID, in.Outputs)
+	case "feature-revision":
+		return f.checkFeatureRevisionStep(ctx, store, run, snapshot, step.ID, in.Outputs)
 	default:
-		return nil // the revision line grows its own checks with phase 6
+		return nil
 	}
 }
 
@@ -404,36 +411,43 @@ func (f *Foreman) checkPlan(ctx context.Context, store *runstore.Store, run *run
 
 // planFilePath returns the plan file registered with the latest checkpoint.
 func (f *Foreman) planFilePath(ctx context.Context, store *runstore.Store, runID string) (string, error) {
+	ref, err := f.planFileRef(ctx, store, runID)
+	return ref.Path, err
+}
+
+// planFileRef returns the plan file reference registered with a checkpoint,
+// preferring the explicit plan kind.
+func (f *Foreman) planFileRef(ctx context.Context, store *runstore.Store, runID string) (runstore.FileRef, error) {
 	var (
-		planPath string
-		fallback string
+		ref      runstore.FileRef
+		fallback runstore.FileRef
 	)
 	err := store.Transaction(ctx, func(tx *runstore.Tx) error {
 		refs, rerr := tx.ListFileRefs(runID)
 		if rerr != nil {
 			return rerr
 		}
-		for _, ref := range refs {
-			if ref.Kind == "plan" && planPath == "" {
-				planPath = ref.Path
+		for _, item := range refs {
+			if item.Kind == "plan" && ref.Path == "" {
+				ref = item
 			}
-			if strings.HasSuffix(ref.Path, ".md") && fallback == "" {
-				fallback = ref.Path
+			if strings.HasSuffix(item.Path, ".md") && fallback.Path == "" {
+				fallback = item
 			}
 		}
 		return nil
 	})
 	if err != nil {
-		return "", err
+		return runstore.FileRef{}, err
 	}
-	if planPath == "" {
-		planPath = fallback
+	if ref.Path == "" {
+		ref = fallback
 	}
-	if planPath == "" {
-		return "", v1.NewError(v1.CodeInvalidRequest,
+	if ref.Path == "" {
+		return runstore.FileRef{}, v1.NewError(v1.CodeInvalidRequest,
 			"no plan file is registered with a checkpoint; save the plan under the run directory and checkpoint it")
 	}
-	return planPath, nil
+	return ref, nil
 }
 
 // checkImplement requires the implementation to be checkpointed with the
@@ -601,6 +615,663 @@ func (f *Foreman) attemptOutputs(store *runstore.Store, ctx context.Context, run
 		return map[string]any{}, nil
 	}
 	return summary.Outputs, nil
+}
+
+// --- feature revision --------------------------------------------------------
+
+// checkFeatureRevisionStep enforces the revision line: the baseline is
+// captured at the current canonical revision, the root spec is revised
+// first, the impact queue closes with a disposition for every candidate,
+// every affected feature is owned by the run, the revised specs publish
+// together before the coordinated plan, and the closeout can only advance
+// features whose delivered revision is still current.
+func (f *Foreman) checkFeatureRevisionStep(ctx context.Context, store *runstore.Store,
+	run *runstore.Run, snapshot *catalog.CatalogSnapshot, stepID string,
+	outputs map[string]any) error {
+	feats, err := f.readRunFeatures(ctx, run.ID)
+	if err != nil {
+		return err
+	}
+	if len(feats) == 0 {
+		return v1.NewError(v1.CodeInternal, "run %s pins no features", run.ID)
+	}
+	rootID := feats[0].FeatureID
+	if claimed, _ := outputs["root_feature_id"].(string); claimed != "" {
+		rootID = claimed
+	}
+	rec := snapshot.FeatureByID(rootID)
+
+	switch stepID {
+	case "select-baseline":
+		return checkSelectBaseline(rec, snapshot, outputs)
+	case "revise-root-spec":
+		return checkReviseRootSpec(rec, outputs)
+	case "impact-search":
+		return checkImpactSearch(snapshot, outputs)
+	case "disposition":
+		return checkDispositions(snapshot, outputs)
+	case "impact-closure":
+		return f.checkImpactClosure(ctx, store, run, outputs)
+	case "resolve-ownership":
+		return f.checkResolveOwnership(ctx, store, run, rootID, outputs)
+	case "publish-specs":
+		return f.checkPublishSpecs(ctx, store, run, snapshot, rootID, outputs)
+	case "coordinated-plan":
+		return f.checkCoordinatedPlan(ctx, store, run, snapshot, rootID, outputs)
+	case "implement":
+		return f.checkImplement(ctx, store, run, outputs)
+	case "verify-closeout":
+		return f.checkRevisionCloseout(ctx, store, run, snapshot, rootID, outputs)
+	}
+	return nil
+}
+
+// checkSelectBaseline captures the baseline at the current canonical
+// revision: an implemented root must carry its delivery evidence, and the
+// claimed revisions must match what the canonical branch shows.
+func checkSelectBaseline(rec *v1.FeatureRecord, snapshot *catalog.CatalogSnapshot,
+	outputs map[string]any) error {
+	if rec == nil {
+		id, _ := outputs["root_feature_id"].(string)
+		return v1.NewError(v1.CodeNotFound, "root feature %s does not exist in the canonical catalog", id)
+	}
+	if rec.Status == v1.FeatureDraft {
+		return v1.NewError(v1.CodeInvalidRequest,
+			"feature %s is a draft; route draft elaboration through the feature definition line", rec.ID)
+	}
+	claimRev := toInt(outputs["baseline_spec_revision"])
+	if rec.SpecRevision != claimRev {
+		return v1.NewError(v1.CodeStaleSpec,
+			"baseline_spec_revision %d does not match the canonical revision %d of %s; recapture the baseline",
+			claimRev, rec.SpecRevision, rec.ID)
+	}
+	canonicalImpl := 0
+	if rec.ImplementedRevision != nil {
+		canonicalImpl = *rec.ImplementedRevision
+	}
+	claimImpl := toInt(outputs["implemented_revision"])
+	if claimImpl != canonicalImpl {
+		return v1.NewError(v1.CodeStaleSpec,
+			"implemented_revision %d does not match the canonical implemented revision %d of %s",
+			claimImpl, canonicalImpl, rec.ID)
+	}
+	evidence := toStringSlice(outputs["delivery_evidence"])
+	if canonicalImpl > 0 && len(evidence) == 0 {
+		return v1.NewError(v1.CodeInvalidRequest,
+			"the implemented root feature %s needs its delivery evidence", rec.ID)
+	}
+	known := map[string]bool{}
+	for _, del := range snapshot.Deliveries {
+		known[del.ChangeID] = true
+	}
+	var unresolved []string
+	for _, id := range evidence {
+		if !known[id] {
+			unresolved = append(unresolved, "delivery evidence "+id)
+		}
+	}
+	if len(unresolved) > 0 {
+		return notFoundError("the baseline evidence does not resolve", unresolved)
+	}
+	return nil
+}
+
+// checkReviseRootSpec requires the root revision to increment the canonical
+// revision and the behavioral diff to be shown.
+func checkReviseRootSpec(rec *v1.FeatureRecord, outputs map[string]any) error {
+	if rec == nil {
+		return v1.NewError(v1.CodeNotFound, "the root feature does not exist in the canonical catalog")
+	}
+	rev := toInt(outputs["root_spec_revision"])
+	if rev != rec.SpecRevision+1 {
+		return v1.NewError(v1.CodeStaleSpec,
+			"the revised root spec must increment the canonical revision %d of %s (got %d); rebaseline if the canonical moved",
+			rec.SpecRevision, rec.ID, rev)
+	}
+	if diff, _ := outputs["behavioral_diff"].(string); strings.TrimSpace(diff) == "" {
+		return v1.NewError(v1.CodeInvalidRequest,
+			"behavioral_diff must show the behavioral change of the root spec")
+	}
+	return nil
+}
+
+// checkImpactSearch requires the search to have examined real catalog
+// features.
+func checkImpactSearch(snapshot *catalog.CatalogSnapshot, outputs map[string]any) error {
+	examined := toStringSlice(outputs["candidates_examined"])
+	if len(examined) == 0 {
+		return v1.NewError(v1.CodeInvalidRequest,
+			"candidates_examined is required; search the reference graph from the root diff")
+	}
+	var unknown []string
+	for _, id := range examined {
+		if snapshot.FeatureByID(id) == nil {
+			unknown = append(unknown, id)
+		}
+	}
+	if len(unknown) > 0 {
+		return notFoundError("examined candidates are not catalog features", unknown)
+	}
+	return nil
+}
+
+// dispositionEntry is one recorded review decision of the disposition step.
+type dispositionEntry struct {
+	FeatureID   string
+	Disposition string
+	Reason      string
+}
+
+// parseDispositions accepts the list of disposition records of the step.
+func parseDispositions(value any) ([]dispositionEntry, error) {
+	list, ok := value.([]any)
+	if !ok {
+		return nil, v1.NewError(v1.CodeInvalidRequest,
+			"dispositions_recorded must be a list of {feature_id, disposition, reason} objects")
+	}
+	var out []dispositionEntry
+	for _, item := range list {
+		obj, ok := item.(map[string]any)
+		if !ok {
+			return nil, v1.NewError(v1.CodeInvalidRequest,
+				"dispositions_recorded entries must be objects with feature_id, disposition and reason")
+		}
+		id, _ := obj["feature_id"].(string)
+		disp, _ := obj["disposition"].(string)
+		reason, _ := obj["reason"].(string)
+		if id == "" || disp == "" {
+			return nil, v1.NewError(v1.CodeInvalidRequest,
+				"dispositions_recorded entries need feature_id and disposition")
+		}
+		out = append(out, dispositionEntry{FeatureID: id, Disposition: disp, Reason: reason})
+	}
+	return out, nil
+}
+
+// checkDispositions validates the recorded review decisions: every
+// classification is known, and no-impact and blocked decisions carry the
+// reason tied to the behavior under review.
+func checkDispositions(snapshot *catalog.CatalogSnapshot, outputs map[string]any) error {
+	entries, err := parseDispositions(outputs["dispositions_recorded"])
+	if err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		return v1.NewError(v1.CodeInvalidRequest, "dispositions_recorded is empty")
+	}
+	for _, e := range entries {
+		if snapshot.FeatureByID(e.FeatureID) == nil {
+			return v1.NewError(v1.CodeNotFound,
+				"dispositioned feature %s does not exist in the canonical catalog", e.FeatureID)
+		}
+		switch e.Disposition {
+		case string(v1.DispositionSpecChangeRequired), string(v1.DispositionImplementationOnly):
+		case string(v1.DispositionNoImpact):
+			if strings.TrimSpace(e.Reason) == "" {
+				return v1.NewError(v1.CodeInvalidRequest,
+					"the no_impact disposition of %s needs a reason tied to the behavior under review", e.FeatureID)
+			}
+		case string(v1.DispositionBlocked):
+			if strings.TrimSpace(e.Reason) == "" {
+				return v1.NewError(v1.CodeInvalidRequest,
+					"the blocked disposition of %s must record the explicit question or conflicting run", e.FeatureID)
+			}
+		default:
+			return v1.NewError(v1.CodeInvalidRequest,
+				"disposition %q of %s is not one of %s, %s, %s, %s",
+				e.Disposition, e.FeatureID,
+				v1.DispositionSpecChangeRequired, v1.DispositionImplementationOnly,
+				v1.DispositionNoImpact, v1.DispositionBlocked)
+		}
+	}
+	return nil
+}
+
+// checkImpactClosure requires the queue to be empty, every register
+// candidate to carry a disposition and no candidate to remain blocked.
+func (f *Foreman) checkImpactClosure(ctx context.Context, store *runstore.Store,
+	run *runstore.Run, outputs map[string]any) error {
+	if queue, _ := outputs["queue_empty"].(bool); !queue {
+		return v1.NewError(v1.CodeInvalidRequest,
+			"the impact queue is not empty; keep searching and dispositioning until closure")
+	}
+	if all, _ := outputs["all_candidates_disposed"].(bool); !all {
+		return v1.NewError(v1.CodeInvalidRequest,
+			"every impact candidate needs a disposition before closure")
+	}
+	var (
+		unresolved int
+		candidates []runstore.ImpactCandidate
+	)
+	err := store.Transaction(ctx, func(tx *runstore.Tx) error {
+		n, nerr := tx.CountUnresolvedImpact(run.ID)
+		if nerr != nil {
+			return nerr
+		}
+		list, lerr := tx.ListImpactCandidates(run.ID)
+		if lerr != nil {
+			return lerr
+		}
+		unresolved, candidates = n, list
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if unresolved > 0 {
+		return v1.NewError(v1.CodeInvalidRequest,
+			"%d impact candidates still await a disposition", unresolved).
+			WithDetails(map[string]any{"unresolved": unresolved})
+	}
+	for _, c := range candidates {
+		if c.Disposition == string(v1.DispositionBlocked) {
+			return v1.NewError(v1.CodeBlockedByRun,
+				"impact candidate %s is blocked (%s); resolve it before closure",
+				c.FeatureID, c.DispositionReason).
+				WithDetails(map[string]any{"feature_id": c.FeatureID})
+		}
+	}
+	return nil
+}
+
+// latestDispositions returns the most recent disposition per feature of the
+// run's impact register.
+func latestDispositions(ctx context.Context, store *runstore.Store, runID string) (map[string]string, error) {
+	var candidates []runstore.ImpactCandidate
+	err := store.Transaction(ctx, func(tx *runstore.Tx) error {
+		list, lerr := tx.ListImpactCandidates(runID)
+		if lerr != nil {
+			return lerr
+		}
+		candidates = list
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, c := range candidates { // ordered by inspection time; last wins
+		out[c.FeatureID] = c.Disposition
+	}
+	return out, nil
+}
+
+// affectedFeatures returns the root plus every feature whose latest
+// disposition is a spec change or an implementation-only repair.
+func affectedFeatures(rootID string, dispositions map[string]string) []string {
+	seen := map[string]bool{rootID: true}
+	out := []string{rootID}
+	for _, id := range sortedMapKeys(dispositions) {
+		if seen[id] {
+			continue
+		}
+		switch dispositions[id] {
+		case string(v1.DispositionSpecChangeRequired), string(v1.DispositionImplementationOnly):
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// checkResolveOwnership requires every affected implementation feature to
+// be claimed by this run; a claim of another run blocks until that run is
+// finished or the claim is transferred explicitly.
+func (f *Foreman) checkResolveOwnership(ctx context.Context, store *runstore.Store,
+	run *runstore.Run, rootID string, outputs map[string]any) error {
+	collected := toStringSlice(outputs["claims_collected"])
+	if len(collected) == 0 {
+		return v1.NewError(v1.CodeInvalidRequest, "claims_collected is required")
+	}
+	for _, t := range toStringSlice(outputs["transfers"]) {
+		if !slices.Contains(collected, t) {
+			return v1.NewError(v1.CodeInvalidRequest,
+				"transferred feature %s was not collected", t)
+		}
+	}
+	dispositions, err := latestDispositions(ctx, store, run.ID)
+	if err != nil {
+		return err
+	}
+	affected := affectedFeatures(rootID, dispositions)
+	claims := map[string]*runstore.Claim{}
+	err = store.Transaction(ctx, func(tx *runstore.Tx) error {
+		for _, id := range affected {
+			claim, gerr := tx.GetClaim(id)
+			if gerr != nil && !errors.Is(gerr, runstore.ErrNotFound) {
+				return gerr
+			}
+			claims[id] = claim
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, id := range affected {
+		claim := claims[id]
+		if claim == nil {
+			return v1.NewError(v1.CodeInvalidRequest,
+				"affected feature %s is not claimed; collect its claim with claim_features", id).
+				WithDetails(map[string]any{"feature_id": id})
+		}
+		if claim.RunID != run.ID {
+			return v1.NewError(v1.CodeBlockedByRun,
+				"feature %s is claimed by run %s; finish that run or transfer the claim explicitly",
+				id, claim.RunID).
+				WithDetails(map[string]any{"feature_id": id, "owner_run": claim.RunID})
+		}
+		if !slices.Contains(collected, id) {
+			return v1.NewError(v1.CodeInvalidRequest,
+				"claims_collected omits the affected feature %s", id).
+				WithDetails(map[string]any{"feature_id": id})
+		}
+	}
+	return nil
+}
+
+// checkPublishSpecs requires the revised specs to have published together
+// before the step completes: the change set carries every revised feature
+// document and the catalog lists every revised feature as revised.
+func (f *Foreman) checkPublishSpecs(ctx context.Context, store *runstore.Store,
+	run *runstore.Run, snapshot *catalog.CatalogSnapshot, rootID string, outputs map[string]any) error {
+	opID, _ := outputs["publication_operation_id"].(string)
+	revised := toStringSlice(outputs["revised_feature_ids"])
+	if opID == "" || len(revised) == 0 {
+		return v1.NewError(v1.CodeInvalidRequest,
+			"publication_operation_id and revised_feature_ids are required")
+	}
+	var write *runstore.PendingWrite
+	err := store.Transaction(ctx, func(tx *runstore.Tx) error {
+		w, gerr := tx.GetPendingWrite(opID)
+		if gerr != nil {
+			if errors.Is(gerr, runstore.ErrNotFound) {
+				return v1.NewError(v1.CodeInvalidRequest,
+					"publication operation %s is not recorded; propose and confirm the spec publication first", opID)
+			}
+			return gerr
+		}
+		write = w
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	var paths []string
+	if uerr := json.Unmarshal([]byte(write.Paths), &paths); uerr != nil {
+		return v1.NewError(v1.CodeInternal, "ledger entry %s has malformed paths", opID)
+	}
+	dispositions, derr := latestDispositions(ctx, store, run.ID)
+	if derr != nil {
+		return derr
+	}
+	if !slices.Contains(revised, rootID) {
+		return v1.NewError(v1.CodeInvalidRequest,
+			"the root spec %s must publish together with the dependent specs", rootID)
+	}
+	for _, id := range revised {
+		rec := snapshot.FeatureByID(id)
+		if rec == nil {
+			return v1.NewError(v1.CodeNotFound,
+				"revised feature %s does not exist in the canonical catalog", id)
+		}
+		if id != rootID && dispositions[id] != string(v1.DispositionSpecChangeRequired) {
+			return v1.NewError(v1.CodeInvalidRequest,
+				"feature %s was not dispositioned needs-spec-change; revise its spec or drop it from the change set", id)
+		}
+		if !slices.Contains(paths, rec.Path) {
+			return v1.NewError(v1.CodeInvalidRequest,
+				"the publication of operation %s does not include the spec of %s", opID, id)
+		}
+		if rec.Status != v1.FeatureRevised {
+			return v1.NewError(v1.CodePublicationPending,
+				"the catalog does not list %s as revised yet; confirm the publication on the canonical branch", id).
+				WithDetails(map[string]any{"feature_id": id, "status": string(rec.Status)})
+		}
+	}
+	return nil
+}
+
+// checkCoordinatedPlan requires the plan to cover every affected feature
+// and its acceptance criteria, pinned to the checkpointed plan digest.
+func (f *Foreman) checkCoordinatedPlan(ctx context.Context, store *runstore.Store,
+	run *runstore.Run, snapshot *catalog.CatalogSnapshot, rootID string, outputs map[string]any) error {
+	affected := toStringSlice(outputs["affected_feature_ids"])
+	if len(affected) == 0 {
+		return v1.NewError(v1.CodeInvalidRequest, "affected_feature_ids is required")
+	}
+	dispositions, err := latestDispositions(ctx, store, run.ID)
+	if err != nil {
+		return err
+	}
+	allowed := map[string]bool{}
+	for _, id := range affectedFeatures(rootID, dispositions) {
+		allowed[id] = true
+	}
+	var unknown, outside []string
+	for _, id := range affected {
+		if snapshot.FeatureByID(id) == nil {
+			unknown = append(unknown, id)
+			continue
+		}
+		if !allowed[id] {
+			outside = append(outside, id)
+		}
+	}
+	if len(unknown) > 0 {
+		return notFoundError("affected features do not exist in the canonical catalog", unknown)
+	}
+	if len(outside) > 0 {
+		return v1.NewError(v1.CodeInvalidRequest,
+			"features outside the accepted change set cannot join the coordinated plan: %s",
+			strings.Join(outside, ", ")).WithDetails(map[string]any{"outside": outside})
+	}
+
+	ref, rerr := f.planFileRef(ctx, store, run.ID)
+	if rerr != nil {
+		return rerr
+	}
+	if claim, _ := outputs["plan_digest"].(string); claim != "" && claim != ref.Digest {
+		return v1.NewError(v1.CodeInvalidRequest,
+			"plan_digest does not match the checkpointed plan file")
+	}
+	data, rerr := os.ReadFile(ref.Path)
+	if rerr != nil {
+		return v1.NewError(v1.CodeInvalidRequest,
+			"the registered plan file %s is missing; checkpoint the plan before submitting", ref.Path)
+	}
+	covered := map[string]bool{}
+	for _, token := range idTokenRE.FindAllString(string(data), -1) {
+		covered[token] = true
+	}
+	var uncovered []string
+	for _, id := range affected {
+		if !covered[id] {
+			uncovered = append(uncovered, id)
+		}
+		rec := snapshot.FeatureByID(id)
+		if rec == nil {
+			continue
+		}
+		for _, ac := range extractCriteria(rec.Body) {
+			if !covered[ac] {
+				uncovered = append(uncovered, ac+" of "+id)
+			}
+		}
+	}
+	if len(uncovered) > 0 {
+		return v1.NewError(v1.CodeInvalidRequest,
+			"the coordinated plan does not cover: %s", strings.Join(uncovered, ", ")).
+			WithDetails(map[string]any{"uncovered": uncovered})
+	}
+	return nil
+}
+
+// checkRevisionCloseout is the delivery evidence gate of the revision line:
+// the integration commit must be on the canonical branch and the delivery
+// record may only advance features whose delivered revision is still the
+// current canonical one — stale evidence can never mark a feature
+// implemented.
+func (f *Foreman) checkRevisionCloseout(ctx context.Context, store *runstore.Store,
+	run *runstore.Run, snapshot *catalog.CatalogSnapshot, rootID string, outputs map[string]any) error {
+	verified, _ := outputs["verified_commit"].(string)
+	integrated, _ := outputs["integrated_sha"].(string)
+	if _, verr := f.repo.ResolveCommit(ctx, verified); verr != nil {
+		return v1.NewError(v1.CodeInvalidRequest,
+			"verified_commit %q does not resolve to a commit", verified)
+	}
+	if _, ierr := f.repo.ResolveCommit(ctx, integrated); ierr != nil {
+		return v1.NewError(v1.CodeInvalidRequest,
+			"integrated_sha %q does not resolve to a commit", integrated)
+	}
+	cfg := f.cat.Config()
+	if cfg == nil {
+		return notConfiguredError()
+	}
+	canonicalSHA, cerr := f.repo.ResolveCommit(ctx, cfg.CanonicalBranch)
+	if cerr != nil {
+		return cerr
+	}
+	reachable, rerr := f.repo.IsAncestor(ctx, integrated, canonicalSHA)
+	if rerr != nil {
+		return rerr
+	}
+	if !reachable {
+		return v1.NewError(v1.CodeInvalidRequest,
+			"the integration commit %s is not on the canonical branch; integrate before closing",
+			shortSHA(integrated))
+	}
+
+	changeID, _ := outputs["delivery_change_id"].(string)
+	deliveryPath := "factory/deliveries/" + changeID + ".json"
+	write, err := f.writeForDelivery(ctx, store, run.ID, deliveryPath)
+	if err != nil {
+		return err
+	}
+	record, err := f.deliveryRecord(ctx, snapshot, write, changeID, deliveryPath)
+	if err != nil {
+		return err
+	}
+	if record.VerifiedCommit != integrated {
+		return v1.NewError(v1.CodeInvalidRequest,
+			"the delivery record was verified at %s, not at the integration commit %s",
+			shortSHA(record.VerifiedCommit), shortSHA(integrated))
+	}
+
+	pubOut, perr := f.attemptOutputs(store, ctx, run.ID, "publish-specs")
+	if perr != nil {
+		return perr
+	}
+	revised := toStringSlice(pubOut["revised_feature_ids"])
+	var paths []string
+	if uerr := json.Unmarshal([]byte(write.Paths), &paths); uerr != nil {
+		return v1.NewError(v1.CodeInternal, "ledger entry %s has malformed paths", write.ID)
+	}
+	delivered := map[string]bool{}
+	for _, df := range record.Features {
+		delivered[df.FeatureID] = true
+		rec := snapshot.FeatureByID(df.FeatureID)
+		if rec == nil {
+			return v1.NewError(v1.CodeNotFound,
+				"delivered feature %s does not exist in the canonical catalog", df.FeatureID)
+		}
+		if rec.SpecRevision != df.SpecRevision {
+			return v1.NewError(v1.CodeStaleSpec,
+				"a newer specification was accepted for %s (canonical %d, delivery %d); stale evidence cannot advance the feature",
+				df.FeatureID, rec.SpecRevision, df.SpecRevision).
+				WithDetails(map[string]any{
+					"feature_id": df.FeatureID, "canonical": rec.SpecRevision, "delivery": df.SpecRevision,
+				})
+		}
+		if df.ImplementedRevision != df.SpecRevision {
+			return v1.NewError(v1.CodeInvalidRequest,
+				"the delivery advances %s to implemented_revision %d but delivers spec revision %d",
+				df.FeatureID, df.ImplementedRevision, df.SpecRevision)
+		}
+		if df.FeatureID != rootID && !slices.Contains(revised, df.FeatureID) {
+			return v1.NewError(v1.CodeInvalidRequest,
+				"feature %s was not part of this revision", df.FeatureID)
+		}
+		if !slices.Contains(paths, rec.Path) {
+			return v1.NewError(v1.CodeInvalidRequest,
+				"the closeout publication does not include the status update of %s", df.FeatureID)
+		}
+	}
+	var omitted []string
+	for _, id := range revised {
+		if !delivered[id] {
+			omitted = append(omitted, id)
+		}
+	}
+	if len(omitted) > 0 {
+		return v1.NewError(v1.CodeInvalidRequest,
+			"the delivery record omits revised features: %s; a failed feature keeps the whole change set open",
+			strings.Join(omitted, ", ")).WithDetails(map[string]any{"omitted": omitted})
+	}
+	return nil
+}
+
+// writeForDelivery finds the ledger entry of the run carrying one delivery
+// record path.
+func (f *Foreman) writeForDelivery(ctx context.Context, store *runstore.Store,
+	runID, deliveryPath string) (*runstore.PendingWrite, error) {
+	var writes []runstore.PendingWrite
+	err := store.Transaction(ctx, func(tx *runstore.Tx) error {
+		list, lerr := tx.ListPendingWrites(runID, "", false)
+		if lerr != nil {
+			return lerr
+		}
+		writes = list
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	for i := range writes {
+		var paths []string
+		if uerr := json.Unmarshal([]byte(writes[i].Paths), &paths); uerr != nil {
+			continue
+		}
+		if slices.Contains(paths, deliveryPath) {
+			return &writes[i], nil
+		}
+	}
+	return nil, v1.NewError(v1.CodeInvalidRequest,
+		"the delivery publication for %s is not recorded; propose and confirm it first", deliveryPath)
+}
+
+// deliveryRecord loads one delivery record from the canonical catalog or,
+// while its publication is still pending, from the proposal commit.
+func (f *Foreman) deliveryRecord(ctx context.Context, snapshot *catalog.CatalogSnapshot,
+	write *runstore.PendingWrite, changeID, deliveryPath string) (*v1.DeliveryRecord, error) {
+	for _, del := range snapshot.Deliveries {
+		if del.ChangeID == changeID {
+			return del, nil
+		}
+	}
+	data, err := f.repo.ShowFile(ctx, write.ProposalRef, deliveryPath)
+	if err != nil {
+		return nil, v1.NewError(v1.CodeInvalidRequest,
+			"the delivery record %s is not published and its proposal is unreadable: %v", deliveryPath, err)
+	}
+	var record v1.DeliveryRecord
+	if uerr := json.Unmarshal(data, &record); uerr != nil {
+		return nil, v1.NewError(v1.CodeInternal, "the delivery record %s is malformed", deliveryPath)
+	}
+	if record.ChangeID != changeID || record.VerifiedCommit == "" {
+		return nil, v1.NewError(v1.CodeInternal, "the delivery record %s is malformed", deliveryPath)
+	}
+	return &record, nil
+}
+
+// sortedMapKeys returns the keys of a map in lexical order.
+func sortedMapKeys(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // --- helpers ---------------------------------------------------------------

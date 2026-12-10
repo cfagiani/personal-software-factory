@@ -37,6 +37,7 @@ const (
 	ToolFindRuns           = "find_runs"
 	ToolGetRun             = "get_run"
 	ToolClaimStep          = "claim_step"
+	ToolClaimFeatures      = "claim_features"
 	ToolSaveCheckpoint     = "save_checkpoint"
 	ToolSubmitResult       = "submit_result"
 	ToolResolveBlocker     = "resolve_blocker"
@@ -191,6 +192,10 @@ func registerRunTools(server *sdk.Server, svc *Services) {
 	bindRun(server, svc, ToolClaimStep, "Claim or renew the current step of a run. Generation 0 claims afresh; a positive generation renews and fails with STALE_CLAIM when stale.",
 		func(ctx context.Context, fm *foreman.Foreman, in v1.ClaimStepInput) (v1.ClaimStepOutput, error) {
 			return fm.ClaimStep(ctx, in)
+		})
+	bindRun(server, svc, ToolClaimFeatures, "Collect the feature claims of a run onto its affected features, atomically. A live claim of another run blocks with BLOCKED_BY_RUN unless the feature is transferred explicitly.",
+		func(ctx context.Context, fm *foreman.Foreman, in v1.ClaimFeaturesInput) (v1.ClaimFeaturesOutput, error) {
+			return fm.ClaimFeatures(ctx, in)
 		})
 	bindRun(server, svc, ToolSaveCheckpoint, "Record recoverable run state and register temporary run files by path and digest.",
 		func(ctx context.Context, fm *foreman.Foreman, in v1.SaveCheckpointInput) (v1.SaveCheckpointOutput, error) {

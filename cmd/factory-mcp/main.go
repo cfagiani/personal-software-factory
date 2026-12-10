@@ -15,6 +15,7 @@ import (
 	"os/signal"
 
 	factorymcp "github.com/cfagiani/personal-software-factory/internal/mcp"
+	"github.com/cfagiani/personal-software-factory/internal/catalog"
 	"github.com/cfagiani/personal-software-factory/internal/gitstore"
 )
 
@@ -55,6 +56,20 @@ func run(ctx context.Context, dir string) error {
 		"branch", repo.Branch,
 		"state_db", repo.StateDBPath(),
 	)
+
+	cfg, source, cfgErr := repo.LoadProjectConfig(ctx)
+	if cfgErr != nil {
+		slog.Warn("project configuration unreadable", "error", cfgErr)
+	} else if cfg == nil {
+		slog.Info("project not configured yet", "config", gitstore.ConfigPath)
+	} else {
+		slog.Info("project resolved", "project_id", cfg.ProjectID,
+			"canonical_branch", cfg.CanonicalBranch, "config_source", source)
+	}
+
 	svc := &factorymcp.Services{Repo: repo}
+	if cfgErr == nil && cfg != nil {
+		svc.Catalog = catalog.New(repo, cfg)
+	}
 	return factorymcp.Run(ctx, svc)
 }

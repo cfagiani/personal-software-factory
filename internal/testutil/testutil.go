@@ -78,6 +78,16 @@ func WriteFile(t *testing.T, root, rel, content string) {
 	}
 }
 
+// ReadFile reads a file and fails the test on error.
+func ReadFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return string(data)
+}
+
 // CommitAll stages everything and commits with the given message.
 func CommitAll(t *testing.T, root, msg string) {
 	t.Helper()
@@ -93,38 +103,46 @@ func HeadSHA(t *testing.T, root string) string {
 
 var (
 	buildMu   sync.Mutex
-	buildDir  string            // shared output dir; outlives tests on purpose
-	buildOnce = map[string]string{} // module root -> binary path
+	buildDir  string                  // shared output dir; outlives tests on purpose
+	buildOnce = map[string]string{}   // key -> binary path
 )
 
 // BuildFactoryMCP compiles cmd/factory-mcp once per module and returns the
-// binary path. The build directory is intentionally never removed: the
-// binary must outlive the tests that triggered the build.
+// binary path.
 func BuildFactoryMCP(t *testing.T) string {
 	t.Helper()
+	return BuildCommand(t, "factory-mcp")
+}
+
+// BuildCommand compiles cmd/<name> once per module and returns the binary
+// path. The build directory is intentionally never removed: the binary must
+// outlive the tests that triggered the build.
+func BuildCommand(t *testing.T, name string) string {
+	t.Helper()
 	root := RepoRoot(t)
+	key := root + ":" + name
 	buildMu.Lock()
 	defer buildMu.Unlock()
-	if cached, ok := buildOnce[root]; ok {
+	if cached, ok := buildOnce[key]; ok {
 		return cached
 	}
 	if buildDir == "" {
-		dir, err := os.MkdirTemp("", "factory-mcp-build-")
+		dir, err := os.MkdirTemp("", "factory-build-")
 		if err != nil {
 			t.Fatalf("create build dir: %v", err)
 		}
 		buildDir = dir
 	}
-	out := filepath.Join(buildDir, "factory-mcp-"+filepath.Base(root))
+	out := filepath.Join(buildDir, name+"-"+filepath.Base(root))
 	if runtime.GOOS == "windows" {
 		out += ".exe"
 	}
-	cmd := exec.Command("go", "build", "-o", out, "./cmd/factory-mcp")
+	cmd := exec.Command("go", "build", "-o", out, "./cmd/"+name)
 	cmd.Dir = root
 	if combo, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build factory-mcp: %v\n%s", err, combo)
+		t.Fatalf("build %s: %v\n%s", name, err, combo)
 	}
-	buildOnce[root] = out
+	buildOnce[key] = out
 	return out
 }
 

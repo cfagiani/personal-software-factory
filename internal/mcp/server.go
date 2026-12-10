@@ -14,6 +14,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	v1 "github.com/cfagiani/personal-software-factory/contracts/v1"
+	"github.com/cfagiani/personal-software-factory/internal/catalog"
 	"github.com/cfagiani/personal-software-factory/internal/gitstore"
 )
 
@@ -26,14 +27,19 @@ const (
 // Tool names exposed on the transport. Host adapters map these to their own
 // discovery files; the contracts themselves are transport-independent.
 const (
-	ToolFactoryInfo = "factory_info"
+	ToolFactoryInfo  = "factory_info"
+	ToolListFeatures = "list_features"
+	ToolGetRecord    = "get_record"
+	ToolSearchMemory = "search_memory"
 )
 
 // Services bundles the dependencies tool handlers dispatch into. Later
-// phases attach the catalog, foreman and publication services here.
+// phases attach the foreman and publication services here.
 type Services struct {
 	// Repo is the resolved Git environment of the launching worktree.
 	Repo *gitstore.Repo
+	// Catalog answers catalog queries; nil when the project is not configured.
+	Catalog *catalog.Catalog
 	// Log receives diagnostic messages; it must never write to stdout.
 	Log func(msg, detail string)
 }
@@ -47,6 +53,7 @@ func New(svc *Services) *sdk.Server {
 		Description: "Project catalog and run foreman for the local software factory.",
 	}, nil)
 	registerFactoryInfo(server, svc)
+	registerCatalogTools(server, svc)
 	return server
 }
 
@@ -98,6 +105,59 @@ func FactoryInfo(ctx context.Context, svc *Services) (v1.FactoryInfoOutput, erro
 	out.CanonicalBranch = cfg.CanonicalBranch
 	out.Remote = cfg.Remote
 	return out, nil
+}
+
+// registerCatalogTools binds the catalog query tools.
+func registerCatalogTools(server *sdk.Server, svc *Services) {
+	sdk.AddTool(server, &sdk.Tool{
+		Name:        ToolListFeatures,
+		Description: "List features from the catalog. Presets: unimplemented (draft, fully-specified, revised) and ready (fully-specified, revised). Reads the canonical ref by default; view=worktree includes unpublished edits.",
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in v1.ListFeaturesInput) (*sdk.CallToolResult, v1.ListFeaturesOutput, error) {
+		if svc.Catalog == nil {
+			return errorResult(catalogNotConfigured()), v1.ListFeaturesOutput{}, nil
+		}
+		out, err := svc.Catalog.ListFeatures(ctx, in)
+		if err != nil {
+			return errorResult(err), v1.ListFeaturesOutput{}, nil
+		}
+		return nil, out, nil
+	})
+
+	sdk.AddTool(server, &sdk.Tool{
+		Name:        ToolGetRecord,
+		Description: "Get one catalog record (feature, component, decision, standard, fact, exception, brief, architecture document, change or delivery) by ID, optionally at a historical revision.",
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in v1.GetRecordInput) (*sdk.CallToolResult, v1.RecordOutput, error) {
+		if svc.Catalog == nil {
+			return errorResult(catalogNotConfigured()), v1.RecordOutput{}, nil
+		}
+		out, err := svc.Catalog.GetRecord(ctx, in)
+		if err != nil {
+			return errorResult(err), v1.RecordOutput{}, nil
+		}
+		return nil, out, nil
+	})
+
+	sdk.AddTool(server, &sdk.Tool{
+		Name:        ToolSearchMemory,
+		Description: "Search catalog memory (titles, bodies, reference fields) with match reasons and snippets.",
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in v1.SearchMemoryInput) (*sdk.CallToolResult, v1.SearchMemoryOutput, error) {
+		if svc.Catalog == nil {
+			return errorResult(catalogNotConfigured()), v1.SearchMemoryOutput{}, nil
+		}
+		out, err := svc.Catalog.SearchMemory(ctx, in)
+		if err != nil {
+			return errorResult(err), v1.SearchMemoryOutput{}, nil
+		}
+		return nil, out, nil
+	})
+}
+
+// catalogNotConfigured builds the error returned when factory/project.yaml
+// is missing or invalid.
+func catalogNotConfigured() error {
+	return v1.NewError(v1.CodeInvalidRequest,
+		"project is not configured; commit factory/project.yaml first").
+		WithDetails(map[string]any{"config_path": gitstore.ConfigPath})
 }
 
 // errorResult converts any error into an MCP tool error result carrying the

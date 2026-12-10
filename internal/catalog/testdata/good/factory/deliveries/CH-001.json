@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "change_id": "CH-001",
+  "features": [
+    {"feature_id": "F-job-queue", "spec_revision": 2, "implemented_revision": 2}
+  ],
+  "verified_commit": "0000000000000000000000000000000000000000",
+  "criteria": [
+    {"criterion_id": "AC-1", "outcome": "pass", "evidence": "go test ./internal/queue"}
+  ],
+  "evidence": ["docs/reviews/CH-001.md"],
+  "published_at": "2026-01-15T10:00:00Z"
+}

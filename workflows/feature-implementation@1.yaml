@@ -1,0 +1,70 @@
+key: feature-implementation
+version: 1
+title: Feature implementation
+description: >
+  Define, plan, implement, verify and close one feature against the
+  accepted catalog. Verification happens at a clean code commit and the
+  feature becomes implemented only after the verified commit is reachable
+  from the canonical branch and a closeout record is published.
+steps:
+  - id: define
+    title: Define the feature
+    instructions: |
+      Resolve an existing ID or create a draft from a new request. Ask for
+      missing behavior and constraints. Confirm a buildable feature with
+      criterion IDs and publish the fully-specified revision. An already
+      buildable feature reuses its accepted revision. Route requests to
+      change accepted behavior through the revision line.
+    required_outputs:
+      - feature_id
+      - spec_revision
+      - status
+  - id: plan
+    title: Plan the implementation
+    instructions: |
+      Load the published architecture overview and interface contracts,
+      component context, standards, dependencies and previous decisions.
+      Store an ephemeral plan pinned to the spec revision and canonical
+      commit. Map each criterion to the code area, test method and relevant
+      decisions. Publish significant choices as independent durable records.
+    required_outputs:
+      - plan_digest
+      - spec_revision
+      - canonical_commit
+  - id: implement
+    title: Implement the feature
+    instructions: |
+      Claim the feature and worktree, edit code, run tests and checkpoint.
+      Re-evaluate context when the actual changed paths introduce another
+      component. If the worker discovers a required change to another
+      feature's spec, checkpoint the implementation and hand off to a
+      revision run; carry the branch and exact SHA forward.
+    required_outputs:
+      - working_sha
+      - test_summary
+  - id: verify
+    title: Verify the implementation
+    instructions: |
+      Run the criterion tests and applicable standards checks at a clean
+      code commit. Record commands, pass/fail outcomes, commit and manual
+      dispositions for nonautomated criteria. Failures return to
+      implementation. Revalidate the delivered tree at the canonical
+      integration commit when merging alters the tested tree. A squash merge
+      uses its resulting canonical SHA as the evidence target.
+    required_outputs:
+      - verified_commit
+      - criteria_results
+  - id: close
+    title: Close the feature
+    instructions: |
+      Publish the delivery record and front-matter update in one Git commit
+      after verifying the code is on the canonical branch. Set
+      implemented_revision to the pinned spec_revision. Reject a closeout if
+      a newer specification was accepted. Until publication, report
+      "verified, awaiting integration/publication" as run progress. Keep
+      catalog status fully-specified or revised. Resume and acknowledge
+      outstanding writes before deleting temporary work.
+    required_outputs:
+      - delivery_change_id
+      - implemented_revision
+      - publication_operation_id

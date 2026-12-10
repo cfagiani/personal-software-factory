@@ -1,0 +1,140 @@
+key: feature-revision
+version: 1
+title: Feature revision
+description: >
+  One revision run owns one change-set ID, one impact register and one
+  coordinated plan across several feature specs and implementations.
+steps:
+  - id: select-baseline
+    title: Select and capture baseline
+    instructions: |
+      Resolve the requested feature unambiguously. Save the last accepted
+      spec, last implemented revision, current delivery evidence and
+      applicable decisions. Record the requested change, reason and stable
+      root feature ID. If the request only elaborates a draft, route to
+      feature definition unless it changes other accepted behavior.
+    required_outputs:
+      - root_feature_id
+      - baseline_spec_revision
+      - implemented_revision
+      - delivery_evidence
+  - id: revise-root-spec
+    title: Revise the root spec first
+    instructions: |
+      Edit the root Markdown document in the run's proposal worktree.
+      Preserve stable criterion IDs for surviving behaviors, add new IDs
+      for new obligations, and record removed or replaced criteria
+      explicitly. Prepare the incremented spec_revision, revised status and
+      preserved implemented_revision. Show the behavioral diff. All
+      subsequent impact analysis reads this proposed document plus
+      canonical project knowledge.
+    required_outputs:
+      - root_spec_revision
+      - behavioral_diff
+  - id: impact-search
+    title: Search for dependent changes
+    instructions: |
+      Start a queue with the root diff. For every queued feature, find
+      reverse depends_on references and forward prerequisites, shared
+      interface IDs, shared components, common decisions, textual references
+      to changed behavior, and prior delivery records touching overlapping
+      paths. Include cross-project standards available in the local catalog.
+      Have the agent review the remaining feature titles and outcome
+      summaries for semantic matches without explicit links. Record each
+      candidate, how it was found and the version inspected. With missing
+      component/interface metadata, widen review to all project features.
+    required_outputs:
+      - candidates_examined
+  - id: disposition
+    title: Disposition and edit candidates
+    instructions: |
+      For every candidate record needs-spec-change, implementation-only,
+      unaffected or blocked, with rationale and evidence. For
+      needs-spec-change, edit its document now, show changed criteria and
+      add the new diff to the queue. For implementation-only, keep the
+      current spec revision and add a required code/test item. Unaffected
+      requires a reason tied to the behavior under review. Blocked records
+      an explicit question or conflicting active run. An implementation-only
+      finding that shows the existing implementation already violates its
+      promise is a defect requiring repair evidence.
+    required_outputs:
+      - dispositions_recorded
+  - id: impact-closure
+    title: Repeat impact search to closure
+    instructions: |
+      Key visits by feature ID and proposed content digest. Newly changed
+      content can reopen a prior disposition. Stop when the queue is empty,
+      every candidate has a disposition and no blocker remains. A cycle with
+      unchanged content terminates normally. If edits keep reopening a
+      cycle, show the conflicting requirements and ask the owner to resolve
+      them. The impact register preserves the chain from each secondary edit
+      back to the root.
+    required_outputs:
+      - queue_empty
+      - all_candidates_disposed
+  - id: resolve-ownership
+    title: Resolve parallel ownership
+    instructions: |
+      Collect claims on all affected implementation features atomically. If
+      a different active run owns one, expose its ID and checkpoint, pause
+      and ask the owner to finish it or explicitly transfer it into this
+      revision run. Transfer preserves the original run history, branch and
+      SHA. Re-read the canonical specs and rerun affected searches after a
+      transfer or upstream publication. Never overwrite the other worktree.
+    required_outputs:
+      - claims_collected
+      - transfers
+  - id: publish-specs
+    title: Review and publish the specs together
+    instructions: |
+      Show the owner the root and dependent diffs, status transitions,
+      unchanged candidates with reasons and the proposed implementation
+      scope. On acceptance publish all affected spec changes and the impact
+      summary in one docs-only commit. The catalog must immediately list the
+      revised features as unimplemented. Every implementation-only item
+      retains its existing catalog status; the change-set view shows its
+      outstanding work. Use one operation ID to recover partial
+      acknowledgment.
+    required_outputs:
+      - publication_operation_id
+      - revised_feature_ids
+  - id: coordinated-plan
+    title: Create the coordinated plan
+    instructions: |
+      After spec publication, load the accepted revisions by ID. Build a
+      single ordered plan covering every affected feature, implementation-only
+      item, interface migration, test and regression risk. Map each changed
+      criterion to a task and verification step. Include existing criteria
+      at risk from the change. Decide ordering from prerequisites; treat
+      mutually dependent edits as one implementation group. Write the plan to
+      the temporary run directory and checkpoint its digest.
+    required_outputs:
+      - plan_digest
+      - affected_feature_ids
+  - id: implement
+    title: Implement the coordinated plan
+    instructions: |
+      Default to one integration worktree and branch per revision run. Bring
+      any explicitly transferred commits onto that branch by ordinary
+      reviewed Git integration. Record conflicts as blockers. Run tests for
+      each covered feature. A newly discovered behavioral impact sends the
+      run back to impact search, publishes the additional accepted spec
+      revisions, and invalidates the prior plan and affected evidence.
+    required_outputs:
+      - working_sha
+      - test_summary
+  - id: verify-closeout
+    title: Verify and publish closeout
+    instructions: |
+      Run feature-specific and cross-feature integration tests at the same
+      integration SHA. Before closure, refresh canonical context and compare
+      each pinned revision with the current one. A failed feature keeps the
+      whole change set open. Once integrated, publish one delivery record
+      with feature IDs, revisions, criterion evidence and decision
+      references, plus all required implemented status updates in one Git
+      commit. Add repair evidence for implementation-only items. Replaying
+      closeout cannot overwrite a newer spec or advance a feature twice.
+    required_outputs:
+      - verified_commit
+      - delivery_change_id
+      - integrated_sha

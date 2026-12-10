@@ -15,6 +15,7 @@ import (
 
 	v1 "github.com/cfagiani/personal-software-factory/contracts/v1"
 	"github.com/cfagiani/personal-software-factory/internal/catalog"
+	"github.com/cfagiani/personal-software-factory/internal/foreman"
 	"github.com/cfagiani/personal-software-factory/internal/gitstore"
 )
 
@@ -27,19 +28,30 @@ const (
 // Tool names exposed on the transport. Host adapters map these to their own
 // discovery files; the contracts themselves are transport-independent.
 const (
-	ToolFactoryInfo  = "factory_info"
-	ToolListFeatures = "list_features"
-	ToolGetRecord    = "get_record"
-	ToolSearchMemory = "search_memory"
+	ToolFactoryInfo       = "factory_info"
+	ToolListFeatures      = "list_features"
+	ToolGetRecord         = "get_record"
+	ToolSearchMemory      = "search_memory"
+	ToolStartRun          = "start_run"
+	ToolFindRuns          = "find_runs"
+	ToolGetRun            = "get_run"
+	ToolClaimStep         = "claim_step"
+	ToolSaveCheckpoint    = "save_checkpoint"
+	ToolSubmitResult      = "submit_result"
+	ToolResolveBlocker    = "resolve_blocker"
+	ToolListPendingWrites = "list_pending_writes"
+	ToolAckWrite          = "ack_write"
 )
 
-// Services bundles the dependencies tool handlers dispatch into. Later
-// phases attach the foreman and publication services here.
+// Services bundles the dependencies tool handlers dispatch into.
 type Services struct {
 	// Repo is the resolved Git environment of the launching worktree.
 	Repo *gitstore.Repo
 	// Catalog answers catalog queries; nil when the project is not configured.
 	Catalog *catalog.Catalog
+	// Foreman answers run lifecycle requests; nil when the project is not
+	// configured. It opens the shared state database lazily.
+	Foreman *foreman.Foreman
 	// Log receives diagnostic messages; it must never write to stdout.
 	Log func(msg, detail string)
 }
@@ -54,6 +66,7 @@ func New(svc *Services) *sdk.Server {
 	}, nil)
 	registerFactoryInfo(server, svc)
 	registerCatalogTools(server, svc)
+	registerRunTools(server, svc)
 	return server
 }
 
@@ -147,6 +160,66 @@ func registerCatalogTools(server *sdk.Server, svc *Services) {
 		out, err := svc.Catalog.SearchMemory(ctx, in)
 		if err != nil {
 			return errorResult(err), v1.SearchMemoryOutput{}, nil
+		}
+		return nil, out, nil
+	})
+}
+
+// registerRunTools binds the foreman run lifecycle tools.
+func registerRunTools(server *sdk.Server, svc *Services) {
+	bindRun(server, svc, ToolStartRun, "Start or idempotently resume one workflow run. Pins the workflow definition, canonical base and feature spec revisions; acquires feature claims together.",
+		func(ctx context.Context, fm *foreman.Foreman, in v1.StartRunInput) (v1.StartRunOutput, error) {
+			return fm.StartRun(ctx, in)
+		})
+	bindRun(server, svc, ToolFindRuns, "Search runs by feature, component, worktree and status. Defaults to active and paused runs.",
+		func(ctx context.Context, fm *foreman.Foreman, in v1.FindRunsInput) (v1.FindRunsOutput, error) {
+			return fm.FindRuns(ctx, in)
+		})
+	bindRun(server, svc, ToolGetRun, "Get one run in full: pinned revisions, step states, checkpoint, blockers and outstanding writes.",
+		func(ctx context.Context, fm *foreman.Foreman, in v1.GetRunInput) (v1.GetRunOutput, error) {
+			return fm.GetRun(ctx, in)
+		})
+	bindRun(server, svc, ToolClaimStep, "Claim or renew the current step of a run. Generation 0 claims afresh; a positive generation renews and fails with STALE_CLAIM when stale.",
+		func(ctx context.Context, fm *foreman.Foreman, in v1.ClaimStepInput) (v1.ClaimStepOutput, error) {
+			return fm.ClaimStep(ctx, in)
+		})
+	bindRun(server, svc, ToolSaveCheckpoint, "Record recoverable run state and register temporary run files by path and digest.",
+		func(ctx context.Context, fm *foreman.Foreman, in v1.SaveCheckpointInput) (v1.SaveCheckpointOutput, error) {
+			return fm.SaveCheckpoint(ctx, in)
+		})
+	bindRun(server, svc, ToolSubmitResult, "Complete the current step or pause the run with a blocker. Required outputs are validated against the pinned workflow definition.",
+		func(ctx context.Context, fm *foreman.Foreman, in v1.SubmitResultInput) (v1.SubmitResultOutput, error) {
+			return fm.SubmitResult(ctx, in)
+		})
+	bindRun(server, svc, ToolResolveBlocker, "Resolve one blocker; the run resumes when no open blocker remains.",
+		func(ctx context.Context, fm *foreman.Foreman, in v1.ResolveBlockerInput) (v1.ResolveBlockerOutput, error) {
+			return fm.ResolveBlocker(ctx, in)
+		})
+	bindRun(server, svc, ToolListPendingWrites, "List outstanding publication ledger entries.",
+		func(ctx context.Context, fm *foreman.Foreman, in v1.ListPendingWritesInput) (v1.ListPendingWritesOutput, error) {
+			return fm.ListPendingWrites(ctx, in)
+		})
+	bindRun(server, svc, ToolAckWrite, "Acknowledge one publication operation after Git confirms it on the canonical branch.",
+		func(ctx context.Context, fm *foreman.Foreman, in v1.AckWriteInput) (v1.AckWriteOutput, error) {
+			return fm.AckWrite(ctx, in)
+		})
+}
+
+// bindRun registers one foreman tool with its typed input and output.
+func bindRun[In, Out any](server *sdk.Server, svc *Services, name, description string,
+	handle func(context.Context, *foreman.Foreman, In) (Out, error)) {
+	sdk.AddTool(server, &sdk.Tool{
+		Name:        name,
+		Description: description,
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in In) (*sdk.CallToolResult, Out, error) {
+		if svc.Foreman == nil {
+			var zero Out
+			return errorResult(catalogNotConfigured()), zero, nil
+		}
+		out, err := handle(ctx, svc.Foreman, in)
+		if err != nil {
+			var zero Out
+			return errorResult(err), zero, nil
 		}
 		return nil, out, nil
 	})

@@ -1,0 +1,70 @@
+key: project-definition
+version: 1
+title: Project definition
+description: >
+  Establish the durable project baseline: brief, architecture documents,
+  components, decisions and feature seeds, published together after owner
+  review. Reruns reuse existing IDs and present diffs against the accepted
+  architecture.
+steps:
+  - id: write-brief
+    title: Write the project brief
+    instructions: |
+      Create or revise factory/brief.md in the proposal worktree. Capture
+      users, outcomes, exclusions, constraints and owner. Give the brief a
+      stable ID and revision. Resolve questions that change scope before
+      advancing.
+    required_outputs:
+      - brief_id
+      - brief_revision
+  - id: generate-architecture
+    title: Generate the architecture documents
+    instructions: |
+      Write both files under factory/architecture/. In overview.md describe
+      the system boundary, external actors, runtime units, data ownership,
+      trust boundaries and one end-to-end use case. In interfaces.md trace
+      that use case across the proposed components and external systems;
+      for each interface give its ID, producer, consumer, contract, failure
+      behavior and data owner. For a single-component project, document its
+      user or file interface. Record significant choices and rationale in
+      linked decision files. Checkpoint the document paths and content
+      digests before advancing.
+    required_outputs:
+      - overview_path
+      - overview_digest
+      - interfaces_path
+      - interfaces_digest
+  - id: reconcile-components
+    title: Reconcile components
+    instructions: |
+      Generate component files with responsibility, path globs, dependencies
+      and interface IDs. Link them from the architecture documents. Verify
+      that each referenced component, interface and decision resolves in the
+      proposed baseline. Update both views in the same change when
+      decomposition changes a boundary.
+    required_outputs:
+      - component_ids
+      - resolved_references
+  - id: enumerate-features
+    title: Enumerate features
+    instructions: |
+      Generate high-level seed files with stable IDs, outcomes, dependencies,
+      component IDs and draft status. Review the inventory with the owner.
+      Reject duplicate seed keys, unresolved references and prerequisite
+      cycles.
+    required_outputs:
+      - seed_ids
+  - id: publish-baseline
+    title: Review and publish the baseline
+    instructions: |
+      Show the owner the actual brief, both architecture documents,
+      component definitions, decisions and seeds. On confirmation update the
+      accepted artifacts' front matter and publish them together, preserving
+      draft status on seeds. Confirm completion only after reading the
+      canonical commit and validating all required paths, sections and
+      references. A chat summary, template-only file or SQLite checkpoint
+      cannot satisfy this gate.
+    required_outputs:
+      - canonical_commit
+      - architecture_paths
+      - seed_ids

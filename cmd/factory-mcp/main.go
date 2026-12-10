@@ -14,9 +14,10 @@ import (
 	"os"
 	"os/signal"
 
-	factorymcp "github.com/cfagiani/personal-software-factory/internal/mcp"
 	"github.com/cfagiani/personal-software-factory/internal/catalog"
+	"github.com/cfagiani/personal-software-factory/internal/foreman"
 	"github.com/cfagiani/personal-software-factory/internal/gitstore"
+	factorymcp "github.com/cfagiani/personal-software-factory/internal/mcp"
 )
 
 func main() {
@@ -70,6 +71,10 @@ func run(ctx context.Context, dir string) error {
 	svc := &factorymcp.Services{Repo: repo}
 	if cfgErr == nil && cfg != nil {
 		svc.Catalog = catalog.New(repo, cfg)
+		svc.Foreman = foreman.New(repo, svc.Catalog, func(msg, detail string) {
+			slog.Info(msg, "detail", detail)
+		})
+		defer svc.Foreman.Close()
 	}
 	return factorymcp.Run(ctx, svc)
 }

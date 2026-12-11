@@ -27,9 +27,11 @@ turns a repository into a factory floor:
   components and interfaces, and lexical matches, with every candidate
   dispositioned before a coordinated plan may proceed.
 - **One server per host.** The server is registered once and serves every
-  repository: each tool call names its repository through an optional `repo`
-  input, or the server's default directory applies. Repositories are
-  discovered lazily, so the server starts fine outside any worktree.
+  repository: each tool call names its repository through the `repo`
+  input. Plugin installs launch the server outside any project and require
+  an absolute `repo` on every call; manual registrations additionally fall
+  back to the server's default directory. Repositories are discovered
+  lazily, so the server starts fine outside any worktree.
 
 The server speaks MCP over stdio (protocol on stdout, diagnostics on
 stderr) and exposes nineteen tools:
@@ -65,10 +67,14 @@ internal/validate      catalog contract rules (revisions, transitions, evidence)
 internal/testutil      test helpers: temp repos, worktrees, binary builds
 workflows/             versioned workflow definitions (embedded YAML)
 skills/factory         portable agent skill and AGENTS.md project entry
-hosts/                 host registration templates and wiring instructions
+packaging/             plugin packaging sources: launcher and host manifests
+hosts/                 manual-registration templates and wiring instructions
 integration/           end-to-end tests against real Git repositories
 docs/reviews/          review records from the implementation gates
 ```
+
+`make plugins` generates the installable host packages (Claude Code, Codex,
+OpenCode) into `dist/plugins/` from `packaging/` and the release binaries.
 
 ## Building and testing
 
@@ -79,6 +85,7 @@ make build     # compile bin/factory-mcp
 make test      # unit and integration tests
 make race      # the full suite under the race detector
 make release   # cross-compiled binaries + SHA256SUMS in dist/
+make plugins   # host plugin packages in dist/plugins/ (builds release first)
 make install   # install to ~/.local/bin
 ```
 
@@ -87,9 +94,11 @@ worktrees and drive the server over its stdio transport; they are organized
 by what they verify — project discovery, catalog queries, run lifecycle,
 publication safety, and the three workflow lines.
 
-## Installing into a project
+## Installing into a host
 
-The factory is meant to run inside an AI coding host (OpenCode, Claude
-Code, Codex). See **[hosts/README.md](hosts/README.md)** for installation
-and host registration instructions, and `skills/factory/SKILL.md` for the
-portable skill that routes user requests through the tools.
+The factory is meant to run inside an AI coding host (Claude Code, Codex,
+OpenCode) as a plugin: `make plugins` builds the packages and
+**[hosts/README.md](hosts/README.md)** documents the install, update and
+uninstall steps per host, the migration off older manual registrations and
+the manual-registration fallback. `skills/factory/SKILL.md` is the portable
+skill that routes user requests through the tools.

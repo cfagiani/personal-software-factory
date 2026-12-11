@@ -5,10 +5,16 @@
 // one session per worktree root. Linked worktrees of one clone resolve their
 // own session, but they share the state database through the Git common
 // directory, so a run started from one worktree is visible from another.
+//
+// In plugin mode (a non-empty FACTORY_PLUGIN_ROOT environment variable, set
+// by the plugin launchers) the server was started by a host outside any
+// project: the registry never falls back to a default directory, and every
+// call must name its repository with an absolute path.
 package mcp
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -18,6 +24,18 @@ import (
 	"github.com/cfagiani/personal-software-factory/internal/foreman"
 	"github.com/cfagiani/personal-software-factory/internal/gitstore"
 )
+
+// PluginRootEnv is the environment variable the plugin launchers set to
+// start the server in plugin mode. A host launches a plugin's server from
+// the plugin package, outside any project, so the server's working directory
+// says nothing about the repository to work on.
+const PluginRootEnv = "FACTORY_PLUGIN_ROOT"
+
+// PluginMode reports whether the environment starts the server in plugin
+// mode: a non-empty FACTORY_PLUGIN_ROOT.
+func PluginMode() bool {
+	return strings.TrimSpace(os.Getenv(PluginRootEnv)) != ""
+}
 
 // Session is the resolved factory environment of one worktree.
 type Session struct {
@@ -42,6 +60,7 @@ type Session struct {
 // effect without restarting the server.
 type Registry struct {
 	defaultDir string
+	pluginMode bool
 	log        func(msg, detail string)
 
 	mu       sync.Mutex
@@ -59,12 +78,32 @@ func NewRegistry(defaultDir string, log func(msg, detail string)) *Registry {
 	return &Registry{defaultDir: defaultDir, log: log, sessions: map[string]*Session{}}
 }
 
+// NewPluginRegistry builds a registry for plugin mode: the server was started
+// by a host from a plugin package outside any project, so there is no default
+// directory and every call must name its repository with an absolute path.
+// log receives diagnostics; it must never write to stdout.
+func NewPluginRegistry(log func(msg, detail string)) *Registry {
+	if log == nil {
+		log = func(string, string) {}
+	}
+	return &Registry{pluginMode: true, log: log, sessions: map[string]*Session{}}
+}
+
 // Resolve returns the session for dir. An empty dir falls back to the
-// registry's default directory. The resolved worktree root keys the cache,
-// so every worktree of a clone resolves its own session against the shared
-// state database.
+// registry's default directory — except in plugin mode, where a missing or
+// relative repo is rejected with a typed error naming the absolute worktree
+// path. The resolved worktree root keys the cache, so every worktree of a
+// clone resolves its own session against the shared state database.
 func (r *Registry) Resolve(ctx context.Context, dir string) (*Session, error) {
 	explicit := strings.TrimSpace(dir) != ""
+	if r.pluginMode {
+		if !explicit {
+			return nil, pluginRepoMissing()
+		}
+		if !filepath.IsAbs(dir) {
+			return nil, pluginRepoRelative(dir)
+		}
+	}
 	if !explicit {
 		dir = r.defaultDir
 	}
@@ -150,4 +189,21 @@ func repoError(dir string, cause error) error {
 	return v1.NewError(v1.CodeInvalidRequest,
 		"repo %q does not resolve to a Git worktree: %v", dir, cause).
 		WithDetails(map[string]any{"repo": dir})
+}
+
+// pluginRepoMissing builds the invalid-request error for a plugin-mode call
+// that omits the repo input: the server's working directory says nothing
+// about the repository to work on.
+func pluginRepoMissing() error {
+	return v1.NewError(v1.CodeInvalidRequest,
+		"plugin mode: the repo input is required; pass the absolute path of the worktree to operate on").
+		WithDetails(map[string]any{"plugin_mode": true})
+}
+
+// pluginRepoRelative builds the invalid-request error for a plugin-mode call
+// whose repo input is not an absolute path.
+func pluginRepoRelative(dir string) error {
+	return v1.NewError(v1.CodeInvalidRequest,
+		"plugin mode: repo %q is not absolute; pass the absolute path of the worktree to operate on", dir).
+		WithDetails(map[string]any{"plugin_mode": true, "repo": dir})
 }

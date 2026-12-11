@@ -7,6 +7,11 @@
 // outside any Git worktree and linked worktrees share their run state. The
 // server writes every protocol message to stdout; all diagnostics go to
 // stderr.
+//
+// A non-empty FACTORY_PLUGIN_ROOT environment variable (set by the plugin
+// launchers) starts the server in plugin mode: the host launches it from a
+// plugin package outside any project, so there is no default directory and
+// every call must name its repository with an absolute path.
 package main
 
 import (
@@ -47,11 +52,21 @@ func main() {
 }
 
 func run(ctx context.Context, dir string) error {
-	slog.Info("factory-mcp started", "default_dir", dir)
-
-	registry := factorymcp.NewRegistry(dir, func(msg, detail string) {
+	log := func(msg, detail string) {
 		slog.Info(msg, "detail", detail)
-	})
+	}
+
+	var registry *factorymcp.Registry
+	if factorymcp.PluginMode() {
+		// Plugin mode: the host launched this server from a plugin package
+		// outside any project. There is no default directory to fall back to;
+		// every call must name its repository with an absolute path.
+		slog.Info("factory-mcp started in plugin mode", "plugin_root", os.Getenv(factorymcp.PluginRootEnv))
+		registry = factorymcp.NewPluginRegistry(log)
+	} else {
+		slog.Info("factory-mcp started", "default_dir", dir)
+		registry = factorymcp.NewRegistry(dir, log)
+	}
 	defer registry.Close()
 
 	return factorymcp.Run(ctx, &factorymcp.Services{Registry: registry})

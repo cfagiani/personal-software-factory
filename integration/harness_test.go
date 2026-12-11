@@ -19,11 +19,20 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	v1 "github.com/cfagiani/personal-software-factory/contracts/v1"
+	factorymcp "github.com/cfagiani/personal-software-factory/internal/mcp"
 )
 
 // serverEnv returns a hermetic environment for launched server processes.
+// FACTORY_PLUGIN_ROOT is stripped so that the plugin mode of a launched
+// server is fully controlled by the test.
 func serverEnv() []string {
-	return append(os.Environ(),
+	env := make([]string, 0, len(os.Environ())+2)
+	for _, entry := range os.Environ() {
+		if !strings.HasPrefix(entry, factorymcp.PluginRootEnv+"=") {
+			env = append(env, entry)
+		}
+	}
+	return append(env,
 		"GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_CONFIG_SYSTEM=/dev/null",
 	)
@@ -32,12 +41,19 @@ func serverEnv() []string {
 // startServer launches factory-mcp in dir and connects an MCP client session.
 func startServer(t *testing.T, bin, dir string) *sdk.ClientSession {
 	t.Helper()
+	return startServerEnv(t, bin, dir, nil)
+}
+
+// startServerEnv launches factory-mcp in dir with extra environment entries
+// appended and connects an MCP client session.
+func startServerEnv(t *testing.T, bin, dir string, extra []string) *sdk.ClientSession {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	t.Cleanup(cancel)
 	client := sdk.NewClient(&sdk.Implementation{Name: "factory-integration", Version: "0"}, nil)
 	cmd := exec.Command(bin)
 	cmd.Dir = dir
-	cmd.Env = serverEnv()
+	cmd.Env = append(serverEnv(), extra...)
 	session, err := client.Connect(ctx, &sdk.CommandTransport{Command: cmd, TerminateDuration: 5 * time.Second}, nil)
 	if err != nil {
 		t.Fatalf("connect factory-mcp in %s: %v", dir, err)

@@ -1,5 +1,6 @@
 {
   "name": "factory",
   "version": "__VERSION__",
-  "description": "Personal software factory"
+  "description": "Personal software factory",
+  "author": { "name": "cfagiani" }
 }

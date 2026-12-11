@@ -1,6 +1,6 @@
 ---
-name: Factory
-description: Route feature and project requests through the local software factory — catalog queries, project definition, feature implementation, feature revision, impact analysis and publications. Use whenever the user asks about features, specs, revisions, what can be built, or continuing work.
+name: factory
+description: Route feature and project requests through the local software factory — catalog queries, project definition, feature implementation, feature revision, impact analysis and publications. Use when the user asks about a project's features, specifications, revisions, deliveries or what can be built, or wants to start, continue or resume factory work in a repository run by the factory. Not for ordinary coding, debugging or refactoring that does not involve the factory catalog or runs.
 ---
 
 # Local software factory
@@ -9,22 +9,25 @@ The `factory` MCP server turns a Git repository into a software factory:
 Markdown documents under `factory/` are the durable catalog, SQLite run state
 lives in the Git common directory, and every workflow transition is an
 idempotent tool call. All workflow and persistence logic lives in the Go
-binary — never edit run state by hand and never bypass the tools with raw
-Git writes to `factory/` documents.
+binary — never edit run state or `factory/` documents by hand and never
+bypass the tools with raw Git writes: specs change through runs and
+publications, statuses only through verified delivery evidence.
 
 One server instance is registered once per host and serves every
-repository: **pass the worktree root (or any directory inside it) as the
-`repo` argument on every factory tool call**. Linked worktrees share the
-run database through the Git common directory, so a run started in one
-worktree is visible from every worktree of the repository.
+repository: **every factory tool call must carry the `repo` argument — an
+absolute path to the worktree you are working in, or any directory inside
+it**. Never a relative path, and never the directory the host or the server
+happens to start in. Linked worktrees share the run database through the
+Git common directory, so a run started in one worktree is visible from
+every worktree of the repository.
 
 ## Start every session
 
-1. Call `factory_info` with the current worktree as `repo`. It reports the
-   resolved project, canonical branch, state database, worktree root and
-   runs directory. If it says `configured: false`, the repository is not a
-   factory project yet: route the user to the project definition workflow
-   instead of guessing.
+1. Call `factory_info` with the current worktree's absolute path as `repo`.
+   It reports the resolved project, canonical branch, state database,
+   worktree root and runs directory. If it says `configured: false`, the
+   repository is not a factory project yet: route the user to the project
+   definition workflow instead of guessing.
 2. Call `get_run`/`find_runs` for this worktree when the user says
    "continue" — an unfinished run outranks any new work.
 
@@ -53,10 +56,10 @@ Every run step follows the same loop:
 3. `submit_result` with the step's required outputs and the claimed
    generation. The server validates the outputs against the pinned workflow
    definition and the workflow semantics before it advances.
-4. A step that cannot finish yet pauses with a blocker: submit the same
-   call with a `blocker` (`question`, `conflict`, `ownership`,
-   `verification` or `publication`). Later, `resolve_blocker` resumes the
-   run with a recorded resolution.
+4. A step that cannot finish yet pauses with a blocker instead of working
+   around it: submit the same call with a `blocker` (`question`,
+   `conflict`, `ownership`, `verification` or `publication`). Later,
+   `resolve_blocker` resumes the run with a recorded resolution.
 
 `get_context` assembles the run's features, reference lists, durable
 artifacts with digests, pinned revisions, unresolved impact counts and

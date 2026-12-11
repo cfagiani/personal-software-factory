@@ -1,0 +1,8 @@
+{
+  "name": "factory-opencode-plugin",
+  "version": "__VERSION__",
+  "description": "Personal software factory",
+  "type": "module",
+  "exports": { ".": "./index.ts" },
+  "dependencies": { "@opencode/plugin": "2.4.5" }
+}

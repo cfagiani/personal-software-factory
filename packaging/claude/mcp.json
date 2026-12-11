@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "factory": {
+      "type": "stdio",
+      "command": "${CLAUDE_PLUGIN_ROOT}/server/factory-mcp"
+    }
+  }
+}

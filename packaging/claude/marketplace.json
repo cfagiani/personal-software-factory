@@ -1,0 +1,12 @@
+{
+  "name": "factory-local",
+  "description": "Local marketplace for the personal software factory",
+  "owner": { "name": "cfagiani" },
+  "plugins": [
+    {
+      "name": "factory",
+      "source": "./plugins/factory",
+      "description": "Personal software factory"
+    }
+  ]
+}

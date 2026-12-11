@@ -1,0 +1,15 @@
+#!/bin/sh
+# factory-mcp plugin launcher.
+#
+# Resolves the binary for the current platform and exports
+# FACTORY_PLUGIN_ROOT — the plugin directory, the parent of server/ — so the
+# server starts in plugin mode: every tool call must name its repository
+# with an absolute path.
+dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 1
+FACTORY_PLUGIN_ROOT=$(dirname -- "$dir")
+export FACTORY_PLUGIN_ROOT
+case "$(uname -s)-$(uname -m)" in
+  Darwin-arm64) exec "$dir/factory-mcp-darwin-arm64" "$@" ;;
+  Linux-x86_64) exec "$dir/factory-mcp-linux-amd64" "$@" ;;
+  *) echo "factory: unsupported platform" >&2; exit 1 ;;
+esac

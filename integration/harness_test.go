@@ -153,9 +153,11 @@ type rawServer struct {
 	mu    sync.Mutex
 }
 
-func startRawServer(t *testing.T, bin, dir string) *rawServer {
+// startRawServer launches factory-mcp in dir with optional flags and
+// connects it with hand-written JSON-RPC frames.
+func startRawServer(t *testing.T, bin, dir string, args ...string) *rawServer {
 	t.Helper()
-	cmd := exec.Command(bin)
+	cmd := exec.Command(bin, args...)
 	cmd.Dir = dir
 	cmd.Env = serverEnv()
 	stdin, err := cmd.StdinPipe()

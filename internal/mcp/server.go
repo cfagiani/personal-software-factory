@@ -3,6 +3,12 @@
 // Tool names and transport-specific wiring live here (the host adapter);
 // the request and result types they carry are versioned under contracts/v1.
 // All protocol messages travel on stdout; diagnostics go to stderr.
+//
+// The server is registered once per host and serves every repository: each
+// tool call names its repository with the optional repo input, or the
+// server's default directory applies. The registry resolves the call to a
+// per-worktree session; the repo selector is launch context, never request
+// content, so it is cleared before the services see the input.
 package mcp
 
 import (
@@ -14,15 +20,13 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	v1 "github.com/cfagiani/personal-software-factory/contracts/v1"
-	"github.com/cfagiani/personal-software-factory/internal/catalog"
 	"github.com/cfagiani/personal-software-factory/internal/foreman"
-	"github.com/cfagiani/personal-software-factory/internal/gitstore"
 )
 
 // Server identity advertised over the protocol.
 const (
 	ServerName    = "factory-mcp"
-	ServerVersion = "0.1.0"
+	ServerVersion = "0.2.0"
 )
 
 // Tool names exposed on the transport. Host adapters map these to their own
@@ -51,15 +55,9 @@ const (
 
 // Services bundles the dependencies tool handlers dispatch into.
 type Services struct {
-	// Repo is the resolved Git environment of the launching worktree.
-	Repo *gitstore.Repo
-	// Catalog answers catalog queries; nil when the project is not configured.
-	Catalog *catalog.Catalog
-	// Foreman answers run lifecycle requests; nil when the project is not
-	// configured. It opens the shared state database lazily.
-	Foreman *foreman.Foreman
-	// Log receives diagnostic messages; it must never write to stdout.
-	Log func(msg, detail string)
+	// Registry resolves tool calls to the session of the repository the
+	// call names (or of the server's default directory).
+	Registry *Registry
 }
 
 // New builds the MCP server with every factory tool registered.
@@ -90,19 +88,21 @@ func Run(ctx context.Context, svc *Services) error {
 func registerFactoryInfo(server *sdk.Server, svc *Services) {
 	sdk.AddTool(server, &sdk.Tool{
 		Name:        ToolFactoryInfo,
-		Description: "Resolve the current project, worktree and factory state locations for this directory.",
-	}, func(ctx context.Context, _ *sdk.CallToolRequest, _ v1.FactoryInfoInput) (*sdk.CallToolResult, v1.FactoryInfoOutput, error) {
-		out, err := FactoryInfo(ctx, svc)
+		Description: "Resolve the project, worktree and factory state locations for the repo input, or for the server's default directory when repo is omitted.",
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in v1.FactoryInfoInput) (*sdk.CallToolResult, v1.FactoryInfoOutput, error) {
+		sess, err := svc.Registry.Resolve(ctx, in.Repo)
 		if err != nil {
 			return errorResult(err), v1.FactoryInfoOutput{}, nil
 		}
-		return nil, out, nil
+		in.ClearRepo()
+		return nil, FactoryInfo(sess), nil
 	})
 }
 
-// FactoryInfo resolves project configuration and factory state locations.
-func FactoryInfo(ctx context.Context, svc *Services) (v1.FactoryInfoOutput, error) {
-	repo := svc.Repo
+// FactoryInfo reports the resolved project configuration and factory state
+// locations of a session.
+func FactoryInfo(sess *Session) v1.FactoryInfoOutput {
+	repo := sess.Repo
 	out := v1.FactoryInfoOutput{
 		WorktreeRoot: repo.WorktreeRoot,
 		CommonDir:    repo.CommonDir,
@@ -110,20 +110,15 @@ func FactoryInfo(ctx context.Context, svc *Services) (v1.FactoryInfoOutput, erro
 		Detached:     repo.Detached,
 		StateDBPath:  repo.StateDBPath(),
 		RunsDir:      repo.RunsDir(),
+		ConfigSource: string(sess.Source),
 	}
-	cfg, source, err := repo.LoadProjectConfig(ctx)
-	if err != nil {
-		return out, err
+	if sess.Config != nil {
+		out.Configured = true
+		out.ProjectID = sess.Config.ProjectID
+		out.CanonicalBranch = sess.Config.CanonicalBranch
+		out.Remote = sess.Config.Remote
 	}
-	out.ConfigSource = string(source)
-	if cfg == nil {
-		return out, nil
-	}
-	out.Configured = true
-	out.ProjectID = cfg.ProjectID
-	out.CanonicalBranch = cfg.CanonicalBranch
-	out.Remote = cfg.Remote
-	return out, nil
+	return out
 }
 
 // registerCatalogTools binds the catalog query tools.
@@ -132,10 +127,15 @@ func registerCatalogTools(server *sdk.Server, svc *Services) {
 		Name:        ToolListFeatures,
 		Description: "List features from the catalog. Presets: unimplemented (draft, fully-specified, revised) and ready (fully-specified, revised). Reads the canonical ref by default; view=worktree includes unpublished edits.",
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in v1.ListFeaturesInput) (*sdk.CallToolResult, v1.ListFeaturesOutput, error) {
-		if svc.Catalog == nil {
+		sess, err := svc.Registry.Resolve(ctx, in.Repo)
+		if err != nil {
+			return errorResult(err), v1.ListFeaturesOutput{}, nil
+		}
+		in.ClearRepo()
+		if sess.Catalog == nil {
 			return errorResult(catalogNotConfigured()), v1.ListFeaturesOutput{}, nil
 		}
-		out, err := svc.Catalog.ListFeatures(ctx, in)
+		out, err := sess.Catalog.ListFeatures(ctx, in)
 		if err != nil {
 			return errorResult(err), v1.ListFeaturesOutput{}, nil
 		}
@@ -146,10 +146,15 @@ func registerCatalogTools(server *sdk.Server, svc *Services) {
 		Name:        ToolGetRecord,
 		Description: "Get one catalog record (feature, component, decision, standard, fact, exception, brief, architecture document, change or delivery) by ID, optionally at a historical revision.",
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in v1.GetRecordInput) (*sdk.CallToolResult, v1.RecordOutput, error) {
-		if svc.Catalog == nil {
+		sess, err := svc.Registry.Resolve(ctx, in.Repo)
+		if err != nil {
+			return errorResult(err), v1.RecordOutput{}, nil
+		}
+		in.ClearRepo()
+		if sess.Catalog == nil {
 			return errorResult(catalogNotConfigured()), v1.RecordOutput{}, nil
 		}
-		out, err := svc.Catalog.GetRecord(ctx, in)
+		out, err := sess.Catalog.GetRecord(ctx, in)
 		if err != nil {
 			return errorResult(err), v1.RecordOutput{}, nil
 		}
@@ -160,10 +165,15 @@ func registerCatalogTools(server *sdk.Server, svc *Services) {
 		Name:        ToolSearchMemory,
 		Description: "Search catalog memory (titles, bodies, reference fields) with match reasons and snippets.",
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in v1.SearchMemoryInput) (*sdk.CallToolResult, v1.SearchMemoryOutput, error) {
-		if svc.Catalog == nil {
+		sess, err := svc.Registry.Resolve(ctx, in.Repo)
+		if err != nil {
+			return errorResult(err), v1.SearchMemoryOutput{}, nil
+		}
+		in.ClearRepo()
+		if sess.Catalog == nil {
 			return errorResult(catalogNotConfigured()), v1.SearchMemoryOutput{}, nil
 		}
-		out, err := svc.Catalog.SearchMemory(ctx, in)
+		out, err := sess.Catalog.SearchMemory(ctx, in)
 		if err != nil {
 			return errorResult(err), v1.SearchMemoryOutput{}, nil
 		}
@@ -235,18 +245,39 @@ func registerRunTools(server *sdk.Server, svc *Services) {
 		})
 }
 
-// bindRun registers one foreman tool with its typed input and output.
+// repoScoped is implemented by every tool input that carries a repo
+// selector: inputs embed v1.RepoSelector, whose methods are promoted.
+type repoScoped interface {
+	RepoPath() string
+	ClearRepo()
+}
+
+// bindRun registers one foreman tool with its typed input and output. The
+// repo selector resolves the session and is cleared from the input before
+// the foreman sees it, so it never enters an idempotency payload hash.
 func bindRun[In, Out any](server *sdk.Server, svc *Services, name, description string,
 	handle func(context.Context, *foreman.Foreman, In) (Out, error)) {
 	sdk.AddTool(server, &sdk.Tool{
 		Name:        name,
 		Description: description,
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in In) (*sdk.CallToolResult, Out, error) {
-		if svc.Foreman == nil {
+		rs, ok := any(&in).(repoScoped)
+		if !ok {
+			var zero Out
+			return errorResult(v1.NewError(v1.CodeInternal,
+				"tool %s input does not carry a repo selector", name)), zero, nil
+		}
+		sess, err := svc.Registry.Resolve(ctx, rs.RepoPath())
+		if err != nil {
+			var zero Out
+			return errorResult(err), zero, nil
+		}
+		rs.ClearRepo()
+		if sess.Foreman == nil {
 			var zero Out
 			return errorResult(catalogNotConfigured()), zero, nil
 		}
-		out, err := handle(ctx, svc.Foreman, in)
+		out, err := handle(ctx, sess.Foreman, in)
 		if err != nil {
 			var zero Out
 			return errorResult(err), zero, nil
@@ -260,7 +291,7 @@ func bindRun[In, Out any](server *sdk.Server, svc *Services, name, description s
 func catalogNotConfigured() error {
 	return v1.NewError(v1.CodeInvalidRequest,
 		"project is not configured; commit factory/project.yaml first").
-		WithDetails(map[string]any{"config_path": gitstore.ConfigPath})
+		WithDetails(map[string]any{"config_path": "factory/project.yaml"})
 }
 
 // errorResult converts any error into an MCP tool error result carrying the

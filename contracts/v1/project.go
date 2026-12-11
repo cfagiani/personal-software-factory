@@ -41,11 +41,33 @@ type ProjectConfig struct {
 	Remote string `json:"remote,omitempty" yaml:"remote,omitempty"`
 }
 
-// FactoryInfoInput is the (empty) input of the factory_info tool.
-type FactoryInfoInput struct{}
+// RepoSelector is the optional repository selector carried by every tool
+// input. The factory server is registered once per host and serves every
+// repository: a call names the repository it operates on, or the server's
+// default directory applies. The selector is the launch context of the call,
+// not request content — idempotency payload hashes never see it, so retrying
+// the same request from another worktree of the clone reuses the run.
+type RepoSelector struct {
+	// Repo optionally names the repository root or any directory inside the
+	// worktree to operate on. Linked worktrees of one clone share the run
+	// state through the Git common directory.
+	Repo string `json:"repo,omitempty"`
+}
+
+// RepoPath returns the selected repository path ("" when unset).
+func (r RepoSelector) RepoPath() string { return r.Repo }
+
+// ClearRepo removes the selector so it never enters an idempotency payload
+// hash or a replayed request.
+func (r *RepoSelector) ClearRepo() { r.Repo = "" }
+
+// FactoryInfoInput resolves the factory state of one repository.
+type FactoryInfoInput struct {
+	RepoSelector
+}
 
 // FactoryInfoOutput describes the resolved project, worktree and factory
-// state locations for the directory the server was launched from.
+// state locations of the repository the call selected.
 type FactoryInfoOutput struct {
 	// Configured reports whether factory/project.yaml was resolved.
 	Configured bool `json:"configured"`

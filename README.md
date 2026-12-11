@@ -26,6 +26,10 @@ turns a repository into a factory floor:
   analysis: transitive discovery through feature dependencies, shared
   components and interfaces, and lexical matches, with every candidate
   dispositioned before a coordinated plan may proceed.
+- **One server per host.** The server is registered once and serves every
+  repository: each tool call names its repository through an optional `repo`
+  input, or the server's default directory applies. Repositories are
+  discovered lazily, so the server starts fine outside any worktree.
 
 The server speaks MCP over stdio (protocol on stdout, diagnostics on
 stderr) and exposes nineteen tools:

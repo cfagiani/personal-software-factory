@@ -14,6 +14,7 @@ type RecordChange struct {
 
 // ProposeChangeInput prepares a docs-only change set.
 type ProposeChangeInput struct {
+	RepoSelector
 	// ChangeSetID names the change set; the proposal ref is derived from
 	// it and stays reachable until the publication is acknowledged.
 	ChangeSetID string `json:"change_set_id"`
@@ -54,6 +55,7 @@ type ProposeChangeOutput struct {
 
 // ConfirmPublicationInput confirms a prepared change set for publication.
 type ConfirmPublicationInput struct {
+	RepoSelector
 	OperationID string `json:"operation_id"`
 	// ChangeDigest must match the digest returned by the proposal step;
 	// the confirmation is recorded against the exact change content.

@@ -166,6 +166,7 @@ const (
 
 // ListFeaturesInput filters the feature catalog.
 type ListFeaturesInput struct {
+	RepoSelector
 	// ProjectID is optional; when present it must match the configured project.
 	ProjectID string `json:"project_id,omitempty"`
 	// View is canonical (default) or worktree.
@@ -205,6 +206,7 @@ type ListFeaturesOutput struct {
 
 // GetRecordInput requests one catalog record by ID.
 type GetRecordInput struct {
+	RepoSelector
 	// ID is the record's stable ID (feature, component, decision, ...).
 	ID string `json:"id"`
 	// Revision optionally requests a historical revision of the record.
@@ -229,6 +231,7 @@ type RecordOutput struct {
 
 // SearchMemoryInput is a substring search across catalog memory.
 type SearchMemoryInput struct {
+	RepoSelector
 	// Query is the required search term (case-insensitive substring).
 	Query string `json:"query"`
 	// View is canonical (default) or worktree.

@@ -1,9 +1,12 @@
 // Command factory-mcp is the local software factory MCP server.
 //
-// OpenCode (or another host) launches it over stdio with the project
-// worktree as its working directory. The server resolves the repository,
-// exposes catalog and workflow tools, and writes every protocol message to
-// stdout. All diagnostics go to stderr.
+// One server instance is registered once per host and serves every
+// repository: each tool call names its repository with the optional repo
+// input, or the server's default directory (-dir) applies. Repositories are
+// discovered lazily and cached per worktree, so the server starts fine
+// outside any Git worktree and linked worktrees share their run state. The
+// server writes every protocol message to stdout; all diagnostics go to
+// stderr.
 package main
 
 import (
@@ -14,9 +17,6 @@ import (
 	"os"
 	"os/signal"
 
-	"github.com/cfagiani/personal-software-factory/internal/catalog"
-	"github.com/cfagiani/personal-software-factory/internal/foreman"
-	"github.com/cfagiani/personal-software-factory/internal/gitstore"
 	factorymcp "github.com/cfagiani/personal-software-factory/internal/mcp"
 )
 
@@ -27,7 +27,7 @@ func main() {
 	slog.SetDefault(logger)
 
 	var (
-		dir     = flag.String("dir", ".", "directory to resolve the project worktree from")
+		dir     = flag.String("dir", ".", "default directory resolved when a tool call omits the repo input")
 		version = flag.Bool("version", false, "print the server version and exit")
 	)
 	flag.Parse()
@@ -47,34 +47,12 @@ func main() {
 }
 
 func run(ctx context.Context, dir string) error {
-	repo, err := gitstore.Discover(ctx, dir)
-	if err != nil {
-		return err
-	}
-	slog.Info("factory-mcp started",
-		"worktree", repo.WorktreeRoot,
-		"common_dir", repo.CommonDir,
-		"branch", repo.Branch,
-		"state_db", repo.StateDBPath(),
-	)
+	slog.Info("factory-mcp started", "default_dir", dir)
 
-	cfg, source, cfgErr := repo.LoadProjectConfig(ctx)
-	if cfgErr != nil {
-		slog.Warn("project configuration unreadable", "error", cfgErr)
-	} else if cfg == nil {
-		slog.Info("project not configured yet", "config", gitstore.ConfigPath)
-	} else {
-		slog.Info("project resolved", "project_id", cfg.ProjectID,
-			"canonical_branch", cfg.CanonicalBranch, "config_source", source)
-	}
+	registry := factorymcp.NewRegistry(dir, func(msg, detail string) {
+		slog.Info(msg, "detail", detail)
+	})
+	defer registry.Close()
 
-	svc := &factorymcp.Services{Repo: repo}
-	if cfgErr == nil && cfg != nil {
-		svc.Catalog = catalog.New(repo, cfg)
-		svc.Foreman = foreman.New(repo, svc.Catalog, func(msg, detail string) {
-			slog.Info(msg, "detail", detail)
-		})
-		defer svc.Foreman.Close()
-	}
-	return factorymcp.Run(ctx, svc)
+	return factorymcp.Run(ctx, &factorymcp.Services{Registry: registry})
 }

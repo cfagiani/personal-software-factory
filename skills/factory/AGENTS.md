@@ -9,7 +9,9 @@ whole file for a factory-only repository).
 
 This repository is run through the local software factory. Route feature and
 project requests through the `factory` MCP server and the `factory` skill
-(`.claude/skills/factory/SKILL.md`):
+(`.claude/skills/factory/SKILL.md`). Pass this repository's worktree root as
+the `repo` argument on every factory tool call — one server instance serves
+every repository on the host:
 
 - Start with `factory_info`; if the project is not configured, walk the
   `project-definition` workflow instead of guessing.

@@ -52,6 +52,7 @@ type StepAssignment struct {
 
 // StartRunInput starts (or resumes idempotently) one workflow run.
 type StartRunInput struct {
+	RepoSelector
 	// WorkflowKey names the assembly line, e.g. feature-implementation.
 	WorkflowKey string `json:"workflow_key"`
 	// WorkflowVersion pins a version; 0 selects the highest shipped version.
@@ -86,6 +87,7 @@ type StartRunOutput struct {
 
 // FindRunsInput filters runs by feature, component, worktree or status.
 type FindRunsInput struct {
+	RepoSelector
 	FeatureID string `json:"feature_id,omitempty"`
 	Component string `json:"component,omitempty"`
 	Worktree  string `json:"worktree,omitempty"`
@@ -116,6 +118,7 @@ type FindRunsOutput struct {
 
 // GetRunInput requests one run in full.
 type GetRunInput struct {
+	RepoSelector
 	RunID string `json:"run_id"`
 }
 
@@ -177,6 +180,7 @@ type GetRunOutput struct {
 
 // ClaimStepInput claims (or renews) the current step of a run.
 type ClaimStepInput struct {
+	RepoSelector
 	RunID     string `json:"run_id"`
 	StepID    string `json:"step_id"`
 	RequestID string `json:"request_id"`
@@ -206,6 +210,7 @@ type CheckpointFile struct {
 
 // SaveCheckpointInput records recoverable run state.
 type SaveCheckpointInput struct {
+	RepoSelector
 	RunID              string            `json:"run_id"`
 	Generation         int64             `json:"generation"`
 	Remote             string            `json:"remote,omitempty"`
@@ -231,6 +236,7 @@ type SaveCheckpointOutput struct {
 
 // SubmitResultInput completes (or blocks) the current step.
 type SubmitResultInput struct {
+	RepoSelector
 	RunID      string `json:"run_id"`
 	StepID     string `json:"step_id"`
 	Generation int64  `json:"generation"`
@@ -262,6 +268,7 @@ type SubmitResultOutput struct {
 
 // ResolveBlockerInput clears one blocker.
 type ResolveBlockerInput struct {
+	RepoSelector
 	RunID      string `json:"run_id"`
 	BlockerID  string `json:"blocker_id"`
 	Resolution string `json:"resolution"`
@@ -279,6 +286,7 @@ type ResolveBlockerOutput struct {
 
 // ListPendingWritesInput lists outstanding publication ledger entries.
 type ListPendingWritesInput struct {
+	RepoSelector
 	RunID     string `json:"run_id,omitempty"`
 	ProjectID string `json:"project_id,omitempty"`
 	// IncludeAcknowledged also returns acknowledged entries.
@@ -292,6 +300,7 @@ type ListPendingWritesOutput struct {
 
 // AckWriteInput acknowledges one publication operation after Git confirms it.
 type AckWriteInput struct {
+	RepoSelector
 	OperationID string `json:"operation_id"`
 	RequestID   string `json:"request_id"`
 }
@@ -309,6 +318,7 @@ type AckWriteOutput struct {
 // implementation features. The revision line uses it to own every feature
 // its coordinated plan will change, atomically.
 type ClaimFeaturesInput struct {
+	RepoSelector
 	RunID      string   `json:"run_id"`
 	FeatureIDs []string `json:"feature_ids"`
 	// Transfer explicitly takes the claims of the listed features from

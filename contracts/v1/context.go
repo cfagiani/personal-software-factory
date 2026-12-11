@@ -2,6 +2,7 @@ package v1
 
 // GetContextInput assembles the durable context for one feature or run.
 type GetContextInput struct {
+	RepoSelector
 	// ProjectID is optional; when present it must match the configuration.
 	ProjectID string `json:"project_id,omitempty"`
 	// View is canonical (default) or worktree.

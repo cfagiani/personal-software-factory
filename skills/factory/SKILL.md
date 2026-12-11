@@ -12,16 +12,19 @@ idempotent tool call. All workflow and persistence logic lives in the Go
 binary — never edit run state by hand and never bypass the tools with raw
 Git writes to `factory/` documents.
 
-Launch the server from the worktree you want to work in. Linked worktrees
-share the run database, so a run started in one worktree is visible from
-every worktree of the repository.
+One server instance is registered once per host and serves every
+repository: **pass the worktree root (or any directory inside it) as the
+`repo` argument on every factory tool call**. Linked worktrees share the
+run database through the Git common directory, so a run started in one
+worktree is visible from every worktree of the repository.
 
 ## Start every session
 
-1. Call `factory_info`. It reports the resolved project, canonical branch,
-   state database, worktree root and runs directory. If it says
-   `configured: false`, the repository is not a factory project yet: route
-   the user to the project definition workflow instead of guessing.
+1. Call `factory_info` with the current worktree as `repo`. It reports the
+   resolved project, canonical branch, state database, worktree root and
+   runs directory. If it says `configured: false`, the repository is not a
+   factory project yet: route the user to the project definition workflow
+   instead of guessing.
 2. Call `get_run`/`find_runs` for this worktree when the user says
    "continue" — an unfinished run outranks any new work.
 
@@ -169,6 +172,8 @@ same ID with the same payload returns the cached result
 `CONFLICT`. Generate a fresh request ID for genuinely new calls.
 
 ## Example — "revise cancellation to stop scheduled retries"
+
+Every call below carries the worktree root as its `repo` argument.
 
 1. `list_features`/`search_memory` to resolve the root feature (F-a).
 2. `start_run` `feature-revision` for F-a with a fresh `request_id`.

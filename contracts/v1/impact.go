@@ -30,6 +30,7 @@ func ValidImpactDisposition(kind ImpactDisposition) bool {
 
 // AnalyzeImpactInput discovers the features an accepted change may affect.
 type AnalyzeImpactInput struct {
+	RepoSelector
 	// RunID links the analysis to a run; candidates are registered in the
 	// run's impact register. Discovery without a run is allowed but leaves
 	// no register state.
@@ -104,6 +105,7 @@ type AnalyzeImpactOutput struct {
 // RecordImpactDispositionInput records the review decision for one
 // candidate.
 type RecordImpactDispositionInput struct {
+	RepoSelector
 	RunID       string            `json:"run_id"`
 	CandidateID string            `json:"candidate_id"`
 	Disposition ImpactDisposition `json:"disposition"`

@@ -278,15 +278,9 @@ func TestBranchOnlyEditsStayInWorktreeView(t *testing.T) {
 // an in-memory transport.
 func TestMCPToolSurface(t *testing.T) {
 	root := seedCatalogRepo(t)
-	repo, err := gitstore.Discover(context.Background(), root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg, _, err := repo.LoadProjectConfig(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	svc := &factorymcp.Services{Repo: repo, Catalog: catalog.New(repo, cfg)}
+	// The registry resolves the default directory lazily, so the tool
+	// surface is served the same way as the launched binary.
+	svc := &factorymcp.Services{Registry: factorymcp.NewRegistry(root, nil)}
 	server := factorymcp.New(svc)
 
 	client := sdk.NewClient(&sdk.Implementation{Name: "factory-integration", Version: "0"}, nil)
@@ -301,6 +295,23 @@ func TestMCPToolSurface(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer session.Close()
+
+	// Every tool must expose the optional repo selector so a single server
+	// can serve any repository the call names.
+	tools, err := session.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("list tools: %v", err)
+	}
+	if len(tools.Tools) != 19 {
+		t.Errorf("expected 19 tools, got %d: %v", len(tools.Tools), toolNames(tools))
+	}
+	for _, tool := range tools.Tools {
+		schema, _ := tool.InputSchema.(map[string]any)
+		props, _ := schema["properties"].(map[string]any)
+		if _, ok := props["repo"]; !ok {
+			t.Errorf("tool %s does not expose the repo selector", tool.Name)
+		}
+	}
 
 	res, err := session.CallTool(context.Background(), &sdk.CallToolParams{
 		Name:      "list_features",

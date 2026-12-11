@@ -2,9 +2,12 @@
 # Merge into ~/.codex/config.toml (Codex reads MCP servers from its user
 # config). `command` uses the installed binary from PATH (`make install`
 # puts it in ~/.local/bin); use an absolute path when it is not on PATH.
+#
+# One registration serves every repository: the server is registered once
+# per host and each tool call names its repository through the repo input.
+# No cwd is needed; an optional default directory for calls that omit repo
+# can be set with args = ["-dir", "/absolute/path/to/default/project"].
 
 [mcp_servers.factory]
 command = "factory-mcp"
 args = []
-# Launch inside the project worktree so factory_info resolves the project:
-# cwd = "/absolute/path/to/project"

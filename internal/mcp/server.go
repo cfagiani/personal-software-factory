@@ -21,18 +21,20 @@ import (
 
 	v1 "github.com/cfagiani/personal-software-factory/contracts/v1"
 	"github.com/cfagiani/personal-software-factory/internal/foreman"
+	"github.com/cfagiani/personal-software-factory/internal/gitstore"
 )
 
 // Server identity advertised over the protocol.
 const (
 	ServerName    = "factory-mcp"
-	ServerVersion = "0.3.0"
+	ServerVersion = "0.4.0"
 )
 
 // Tool names exposed on the transport. Host adapters map these to their own
 // discovery files; the contracts themselves are transport-independent.
 const (
 	ToolFactoryInfo        = "factory_info"
+	ToolConfigureProject   = "configure_project"
 	ToolListFeatures       = "list_features"
 	ToolGetRecord          = "get_record"
 	ToolSearchMemory       = "search_memory"
@@ -69,6 +71,7 @@ func New(svc *Services) *sdk.Server {
 		Description: "Project catalog and run foreman for the local software factory.",
 	}, nil)
 	registerFactoryInfo(server, svc)
+	registerConfigureProject(server, svc)
 	registerCatalogTools(server, svc)
 	registerRunTools(server, svc)
 	return server
@@ -102,23 +105,37 @@ func registerFactoryInfo(server *sdk.Server, svc *Services) {
 // FactoryInfo reports the resolved project configuration and factory state
 // locations of a session.
 func FactoryInfo(sess *Session) v1.FactoryInfoOutput {
-	repo := sess.Repo
-	out := v1.FactoryInfoOutput{
-		WorktreeRoot: repo.WorktreeRoot,
-		CommonDir:    repo.CommonDir,
-		Branch:       repo.Branch,
-		Detached:     repo.Detached,
-		StateDBPath:  repo.StateDBPath(),
-		RunsDir:      repo.RunsDir(),
-		ConfigSource: string(sess.Source),
-	}
-	if sess.Config != nil {
-		out.Configured = true
-		out.ProjectID = sess.Config.ProjectID
-		out.CanonicalBranch = sess.Config.CanonicalBranch
-		out.Remote = sess.Config.Remote
-	}
-	return out
+	return gitstore.BuildFactoryInfo(sess.Repo, sess.Config, sess.Source)
+}
+
+// registerConfigureProject binds the bootstrap tool. It works before a
+// project is configured, so it resolves the session directly instead of
+// going through bindRun (which requires a configured foreman).
+func registerConfigureProject(server *sdk.Server, svc *Services) {
+	sdk.AddTool(server, &sdk.Tool{
+		Name: ToolConfigureProject,
+		Description: "Write and commit factory/project.yaml, making the repository a factory project. " +
+			"project_id defaults to a fresh UUID, canonical_branch defaults to the current branch " +
+			"(pass it explicitly in a repository without commits), remote is optional. " +
+			"Returns the resolved factory_info. Idempotent per request_id; refuses to overwrite an " +
+			"existing configuration unless replace is true. Configuration is committed directly and " +
+			"never travels through the change-set ledger.",
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in v1.ConfigureProjectInput) (*sdk.CallToolResult, v1.ConfigureProjectOutput, error) {
+		sess, err := svc.Registry.Resolve(ctx, in.Repo)
+		if err != nil {
+			return errorResult(err), v1.ConfigureProjectOutput{}, nil
+		}
+		in.ClearRepo()
+		out, err := foreman.ConfigureProject(ctx, sess.Repo, svc.Registry.Log(), in)
+		if err != nil {
+			return errorResult(err), v1.ConfigureProjectOutput{}, nil
+		}
+		// The session picks the new configuration up immediately.
+		if rerr := svc.Registry.Refresh(ctx, sess); rerr != nil {
+			return errorResult(rerr), v1.ConfigureProjectOutput{}, nil
+		}
+		return nil, out, nil
+	})
 }
 
 // registerCatalogTools binds the catalog query tools.

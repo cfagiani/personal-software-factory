@@ -66,6 +66,43 @@ type FactoryInfoInput struct {
 	RepoSelector
 }
 
+// ConfigureProjectInput writes and commits factory/project.yaml, making
+// the repository a factory project. Configuration is committed directly —
+// it never travels through the change-set ledger.
+type ConfigureProjectInput struct {
+	RepoSelector
+	// ProjectID is optional; a fresh UUID is generated when empty.
+	ProjectID string `json:"project_id,omitempty"`
+	// CanonicalBranch names the branch carrying the catalog. It defaults
+	// to the current branch, including an unborn branch of a repository
+	// without commits; pass it explicitly when HEAD is detached or the
+	// current branch is not the canonical one.
+	CanonicalBranch string `json:"canonical_branch,omitempty"`
+	// Remote is optional. When set, the canonical branch is a
+	// remote-tracking ref and publication goes through the repository's
+	// normal merge process.
+	Remote string `json:"remote,omitempty"`
+	// Replace overwrites an existing configuration. Without it the call
+	// refuses to touch a repository that is already configured.
+	Replace bool `json:"replace,omitempty"`
+	// RequestID is the idempotency key for this configuration.
+	RequestID string `json:"request_id"`
+}
+
+// ConfigureProjectOutput reports the committed configuration and the
+// resolved factory state of the repository.
+type ConfigureProjectOutput struct {
+	// Info is the resolved factory_info of the now-configured project.
+	Info FactoryInfoOutput `json:"info"`
+	// Commit is the Git commit carrying factory/project.yaml.
+	Commit string `json:"commit"`
+	// Replaced is true when an existing configuration was overwritten.
+	Replaced bool `json:"replaced,omitempty"`
+	// RequestReused is true when a replayed request answered from the
+	// idempotency receipt.
+	RequestReused bool `json:"request_reused,omitempty"`
+}
+
 // FactoryInfoOutput describes the resolved project, worktree and factory
 // state locations of the repository the call selected.
 type FactoryInfoOutput struct {

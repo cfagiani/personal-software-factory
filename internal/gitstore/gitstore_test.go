@@ -118,7 +118,7 @@ func TestLoadProjectConfigValidates(t *testing.T) {
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
-			cfg, perr := parseProjectConfig([]byte(body), "factory/project.yaml")
+			cfg, perr := ParseProjectConfig([]byte(body), "factory/project.yaml")
 			if perr == nil {
 				t.Fatalf("expected error for %s, got cfg %+v", name, cfg)
 			}

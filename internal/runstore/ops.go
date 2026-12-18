@@ -109,9 +109,13 @@ type PendingWrite struct {
 	ProposalRef     string
 	Paths           string
 	ExpectedDigests string
-	Status          string
-	CreatedAt       string
-	AcknowledgedAt  string
+	// ChangeDigest is the digest confirm_publication must carry for this
+	// change set. Entries proposed before schema version 2 carry an empty
+	// digest and fall back to recomputation.
+	ChangeDigest   string
+	Status         string
+	CreatedAt      string
+	AcknowledgedAt string
 }
 
 // Receipt stores the result of an idempotent request.
@@ -625,17 +629,17 @@ func (tx *Tx) InsertPendingWrite(pw PendingWrite) error {
 		runID = pw.RunID
 	}
 	_, err := tx.tx.Exec(`INSERT INTO pending_write
-		(id, run_id, project_id, kind, proposal_ref, paths, expected_digests, status, created_at)
-		VALUES (?,?,?,?,?,?,?,?,?)`,
+		(id, run_id, project_id, kind, proposal_ref, paths, expected_digests, change_digest, status, created_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?)`,
 		pw.ID, runID, pw.ProjectID, pw.Kind, pw.ProposalRef, pw.Paths, pw.ExpectedDigests,
-		pw.Status, pw.CreatedAt)
+		pw.ChangeDigest, pw.Status, pw.CreatedAt)
 	return err
 }
 
 // GetPendingWrite loads one ledger entry.
 func (tx *Tx) GetPendingWrite(id string) (*PendingWrite, error) {
 	row := tx.tx.QueryRow(`SELECT id, COALESCE(run_id,''), project_id, kind, proposal_ref, paths,
-		expected_digests, status, created_at, acknowledged_at
+		expected_digests, change_digest, status, created_at, acknowledged_at
 		FROM pending_write WHERE id = ?`, id)
 	return scanPendingWrite(row)
 }
@@ -644,7 +648,7 @@ func scanPendingWrite(row *sql.Row) (*PendingWrite, error) {
 	var pw PendingWrite
 	var runID sql.NullString
 	err := row.Scan(&pw.ID, &runID, &pw.ProjectID, &pw.Kind, &pw.ProposalRef, &pw.Paths,
-		&pw.ExpectedDigests, &pw.Status, &pw.CreatedAt, &pw.AcknowledgedAt)
+		&pw.ExpectedDigests, &pw.ChangeDigest, &pw.Status, &pw.CreatedAt, &pw.AcknowledgedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -673,7 +677,7 @@ func (tx *Tx) ListPendingWrites(runID, projectID string, includeAcknowledged boo
 		where = append(where, "status = 'pending'")
 	}
 	query := `SELECT id, COALESCE(run_id,''), project_id, kind, proposal_ref, paths,
-		expected_digests, status, created_at, acknowledged_at FROM pending_write`
+		expected_digests, change_digest, status, created_at, acknowledged_at FROM pending_write`
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
 	}
@@ -688,7 +692,7 @@ func (tx *Tx) ListPendingWrites(runID, projectID string, includeAcknowledged boo
 		var pw PendingWrite
 		var rw sql.NullString
 		if err := rows.Scan(&pw.ID, &rw, &pw.ProjectID, &pw.Kind, &pw.ProposalRef, &pw.Paths,
-			&pw.ExpectedDigests, &pw.Status, &pw.CreatedAt, &pw.AcknowledgedAt); err != nil {
+			&pw.ExpectedDigests, &pw.ChangeDigest, &pw.Status, &pw.CreatedAt, &pw.AcknowledgedAt); err != nil {
 			return nil, err
 		}
 		pw.RunID = rw.String

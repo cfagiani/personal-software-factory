@@ -8,6 +8,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -152,7 +154,16 @@ func (f *Foreman) ProposeChange(ctx context.Context, in v1.ProposeChangeInput) (
 		return out, nil
 	}
 
-	proposalSHA, digests, actions, err := f.pub.Prepare(ctx, changeSetID, opID, baseSHA, in.Records)
+	// Staged records are read here, after the receipt check, so a replay
+	// answers from the receipt even when the source file drifted since the
+	// original proposal. The idempotency hash covers the request as sent:
+	// the content_path string, never the resolved bytes.
+	records, sources, rerr := f.resolveRecordContent(in.RunID, in.Records)
+	if rerr != nil {
+		return v1.ProposeChangeOutput{}, rerr
+	}
+
+	proposalSHA, digests, actions, err := f.pub.Prepare(ctx, changeSetID, opID, baseSHA, records)
 	if err != nil {
 		return v1.ProposeChangeOutput{}, err
 	}
@@ -170,6 +181,7 @@ func (f *Foreman) ProposeChange(ctx context.Context, in v1.ProposeChangeInput) (
 			ProposalRef:     publication.ProposalRefFor(changeSetID),
 			Paths:           string(pathsJSON),
 			ExpectedDigests: marshalOrEmpty(digests),
+			ChangeDigest:    changeDigest,
 			Status:          "pending",
 			CreatedAt:       v1.NowUTC(),
 		}); err != nil {
@@ -178,10 +190,11 @@ func (f *Foreman) ProposeChange(ctx context.Context, in v1.ProposeChangeInput) (
 			}
 			return err
 		}
-		records := make([]v1.ProposedRecord, 0, len(in.Records))
-		for _, rec := range in.Records {
-			records = append(records, v1.ProposedRecord{
+		proposed := make([]v1.ProposedRecord, 0, len(records))
+		for _, rec := range records {
+			proposed = append(proposed, v1.ProposedRecord{
 				Path: rec.Path, Action: actions[rec.Path], Digest: digests[rec.Path],
+				SourcePath: sources[rec.Path],
 			})
 		}
 		result := v1.ProposeChangeOutput{
@@ -191,7 +204,7 @@ func (f *Foreman) ProposeChange(ctx context.Context, in v1.ProposeChangeInput) (
 			ProposalRef:    publication.ProposalRefFor(changeSetID),
 			ChangeDigest:   changeDigest,
 			BaseSHA:        baseSHA,
-			Records:        records,
+			Records:        proposed,
 			Status:         "proposed",
 		}
 		return storeResult(tx, in.RequestID, in.RunID, hash, &out, result)
@@ -247,15 +260,28 @@ func (f *Foreman) ConfirmPublication(ctx context.Context, in v1.ConfirmPublicati
 		return v1.ConfirmPublicationOutput{}, perr
 	}
 
-	// The confirmation is recorded against the exact change content.
+	// The confirmation is recorded against the exact change content. The
+	// ledger carries the proposed change digest; entries recorded before
+	// the migration fall back to recomputation.
 	digests := unmarshalStringMap(write.ExpectedDigests)
-	if in.ChangeDigest != changeSetDigest(changeSetID, baseSHA, digests) {
+	expected := write.ChangeDigest
+	if expected == "" {
+		expected = changeSetDigest(changeSetID, baseSHA, digests)
+	}
+	if in.ChangeDigest != expected {
+		details := map[string]any{
+			"operation_id": opID,
+			"expected":     expected,
+		}
+		if len(digests) > 0 {
+			details["expected_records"] = digests
+		}
+		if differing := differingRecords(digests, in.RecordDigests); len(differing) > 0 {
+			details["differing_records"] = differing
+		}
 		return v1.ConfirmPublicationOutput{}, v1.NewError(v1.CodeInvalidRequest,
 			"change_digest does not match the proposed change set").
-			WithDetails(map[string]any{
-				"operation_id": opID,
-				"expected":     changeSetDigest(changeSetID, baseSHA, digests),
-			})
+			WithDetails(details)
 	}
 
 	// A replay after a lost acknowledgment recognizes the accepted commit.
@@ -263,7 +289,9 @@ func (f *Foreman) ConfirmPublication(ctx context.Context, in v1.ConfirmPublicati
 	if cerr != nil {
 		return v1.ConfirmPublicationOutput{}, cerr
 	}
-	hash := payloadHash(in)
+	// The diagnostic record digests never enter the idempotency hash: the
+	// confirmation content is the operation and the change digest.
+	hash := payloadHash(confirmPayload{OperationID: opID, ChangeDigest: in.ChangeDigest})
 	if found {
 		return f.confirmResult(ctx, in.RequestID, write.RunID, hash, v1.ConfirmPublicationOutput{
 			OperationID: opID, Status: "published",
@@ -750,8 +778,90 @@ func artifactByPath(snapshot *catalog.CatalogSnapshot, path string) *v1.Artifact
 	return nil
 }
 
+// resolveRecordContent reads the bytes of every record staged with
+// content_path, replacing the record content with the file's exact bytes.
+// Relative paths resolve under the run directory of a run-linked proposal
+// or under the worktree root otherwise; absolute paths are used as given.
+// Inline records pass through untouched, and the staged path is cleared so
+// the resolved records carry content only.
+func (f *Foreman) resolveRecordContent(runID string,
+	records []v1.RecordChange) ([]v1.RecordChange, map[string]string, error) {
+	resolved := make([]v1.RecordChange, len(records))
+	sources := map[string]string{}
+	base := f.repo.WorktreeRoot
+	if runID != "" {
+		base = f.repo.RunDir(runID)
+	}
+	for i, rec := range records {
+		contentPath := strings.TrimSpace(rec.ContentPath)
+		if contentPath == "" {
+			resolved[i] = rec
+			continue
+		}
+		if rec.Content != "" {
+			return nil, nil, v1.NewError(v1.CodeInvalidRequest,
+				"record %q carries both content and content_path; pass one", rec.Path)
+		}
+		if strings.Contains(contentPath, "..") {
+			return nil, nil, v1.NewError(v1.CodeInvalidRequest,
+				"record %q: content_path %q must not contain ..", rec.Path, contentPath)
+		}
+		abs := contentPath
+		if !filepath.IsAbs(abs) {
+			abs = filepath.Join(base, contentPath)
+		}
+		data, rerr := os.ReadFile(abs)
+		if rerr != nil {
+			return nil, nil, v1.NewError(v1.CodeInvalidRequest,
+				"record %q: read content_path %s: %v", rec.Path, contentPath, rerr)
+		}
+		staged := rec
+		staged.Content = string(data)
+		staged.ContentPath = ""
+		resolved[i] = staged
+		sources[rec.Path] = abs
+	}
+	return resolved, sources, nil
+}
+
+// differingRecords lists the record paths whose digests disagree between
+// the ledger and the digests the caller supplied, so a confirm mismatch
+// names the records to diff instead of leaving the owner to guess.
+func differingRecords(expected, supplied map[string]string) []map[string]any {
+	paths := make([]string, 0, len(expected)+len(supplied))
+	seen := map[string]bool{}
+	for p := range expected {
+		paths = append(paths, p)
+		seen[p] = true
+	}
+	for p := range supplied {
+		if !seen[p] {
+			paths = append(paths, p)
+		}
+	}
+	sort.Strings(paths)
+	out := make([]map[string]any, 0, len(paths))
+	for _, p := range paths {
+		e, hasE := expected[p]
+		a, hasA := supplied[p]
+		if hasE && hasA && e == a {
+			continue
+		}
+		entry := map[string]any{"path": p}
+		if hasE {
+			entry["expected"] = e
+		}
+		if hasA {
+			entry["actual"] = a
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
 // proposePayload and analyzePayload fix the idempotency hash shapes of the
-// publication and impact tools.
+// publication and impact tools. confirmPayload keeps the diagnostic record
+// digests of ConfirmPublicationInput out of the confirmation hash.
 type proposePayload struct {
 	ChangeSetID string            `json:"change_set_id"`
 	OperationID string            `json:"operation_id"`
@@ -759,6 +869,11 @@ type proposePayload struct {
 	Kind        string            `json:"kind"`
 	BaseSHA     string            `json:"base_sha"`
 	Records     []v1.RecordChange `json:"records"`
+}
+
+type confirmPayload struct {
+	OperationID  string `json:"operation_id"`
+	ChangeDigest string `json:"change_digest"`
 }
 
 type analyzePayload struct {

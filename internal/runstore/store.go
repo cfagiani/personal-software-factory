@@ -21,7 +21,7 @@ import (
 )
 
 // schemaVersion is the current database schema version.
-const schemaVersion = 1
+const schemaVersion = 2
 
 // Lease durations for feature claims.
 const (
@@ -153,9 +153,19 @@ func applyMigration(tx *sql.Tx, version int) error {
 	switch version {
 	case 1:
 		return applyV1(tx)
+	case 2:
+		return applyV2(tx)
 	default:
 		return fmt.Errorf("no migration %d", version)
 	}
+}
+
+// applyV2 records the change-set digest on pending ledger entries so a lost
+// propose response never forces a client-side recomputation. Entries created
+// before the migration keep an empty digest and fall back to recomputation.
+func applyV2(tx *sql.Tx) error {
+	_, err := tx.Exec(`ALTER TABLE pending_write ADD COLUMN change_digest TEXT NOT NULL DEFAULT ''`)
+	return err
 }
 
 func applyV1(tx *sql.Tx) error {

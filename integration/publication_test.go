@@ -194,6 +194,131 @@ func TestStalePublicationFailsSafely(t *testing.T) {
 	}
 }
 
+// TestProposeChangeStagedContentFile: records staged with content_path carry
+// the source file's exact bytes. Run-linked proposals resolve relative paths
+// under the run directory; unlinked proposals resolve them under the
+// worktree root. The published content equals the staged file byte for byte,
+// and the ledger reports the digests a confirmation must carry.
+func TestProposeChangeStagedContentFile(t *testing.T) {
+	root := seedCatalogRepo(t)
+	bin := testutil.BuildFactoryMCP(t)
+	server := startRawServer(t, bin, root)
+
+	info := callTyped[v1.FactoryInfoOutput](t, server, "factory_info", map[string]any{})
+	run := callTyped[v1.StartRunOutput](t, server, "start_run", map[string]any{
+		"workflow_key": "feature-implementation",
+		"feature_ids":  []string{"F-import-retries"},
+		"request_id":   "req-staged-file",
+	})
+
+	// The run-directory draft carries a deliberate trailing-newline state
+	// that re-typing the content would silently normalize.
+	runDraft := filepath.Join(info.RunsDir, run.RunID, "staged-decision.md")
+	runContent := "---\nschema_version: 1\nid: D-staged-file\ntitle: Staged decision\n" +
+		"lifecycle: accepted\nrevision: 1\nfeatures: [F-import-retries]\n---\n\n" +
+		"Written by the agent's file tool.\n\n\n"
+	testutil.WriteFile(t, info.RunsDir, filepath.Join(run.RunID, "staged-decision.md"), runContent)
+
+	base := testutil.HeadSHA(t, root)
+	docPath := "factory/decisions/D-staged-file.md"
+	prop := callTyped[v1.ProposeChangeOutput](t, server, "propose_change", map[string]any{
+		"change_set_id":     "cs-staged-file",
+		"operation_id":      "op-staged-file",
+		"run_id":            run.RunID,
+		"expected_base_sha": base,
+		"records": []map[string]any{{
+			"path":         docPath,
+			"content_path": "staged-decision.md",
+		}},
+		"request_id": "prop-staged-file",
+	})
+	if len(prop.Records) != 1 ||
+		prop.Records[0].Digest != fileDigest(t, runDraft) {
+		t.Errorf("staged digest %v != file digest %q",
+			prop.Records, fileDigest(t, runDraft))
+	}
+	if prop.Records[0].SourcePath != runDraft {
+		t.Errorf("source path = %q, want %q", prop.Records[0].SourcePath, runDraft)
+	}
+
+	// The ledger reports the change digest and the per-record digests.
+	writes := callTyped[v1.ListPendingWritesOutput](t, server, "list_pending_writes",
+		map[string]any{"run_id": run.RunID})
+	if len(writes.Writes) != 1 {
+		t.Fatalf("ledger entries: %+v", writes.Writes)
+	}
+	if writes.Writes[0].ChangeDigest != prop.ChangeDigest {
+		t.Errorf("ledger change digest %q != proposed %q",
+			writes.Writes[0].ChangeDigest, prop.ChangeDigest)
+	}
+	if writes.Writes[0].ExpectedDigests[docPath] != prop.Records[0].Digest {
+		t.Errorf("ledger expected digest %q != %q",
+			writes.Writes[0].ExpectedDigests[docPath], prop.Records[0].Digest)
+	}
+
+	// Confirming with the captured digests publishes the exact bytes.
+	conf := callTyped[v1.ConfirmPublicationOutput](t, server, "confirm_publication", map[string]any{
+		"operation_id":  "op-staged-file",
+		"change_digest": prop.ChangeDigest,
+		"record_digests": map[string]string{
+			docPath: prop.Records[0].Digest,
+		},
+		"request_id": "conf-staged-file",
+	})
+	if conf.Status != "published" {
+		t.Fatalf("staged publication failed: %+v", conf)
+	}
+	published, rerr := os.ReadFile(filepath.Join(root, filepath.FromSlash(docPath)))
+	if rerr != nil {
+		t.Fatalf("read published document: %v", rerr)
+	}
+	if string(published) != runContent {
+		t.Errorf("published content != staged file bytes:\n%q\n%q", published, runContent)
+	}
+	callTyped[v1.AckWriteOutput](t, server, "ack_write", map[string]any{
+		"operation_id": "op-staged-file", "request_id": "ack-staged-file",
+	})
+
+	// An unlinked proposal resolves a relative content_path under the
+	// worktree root.
+	wtDraft := "staged-worktree.md"
+	wtContent := "---\nschema_version: 1\nid: D-staged-worktree\ntitle: Worktree staged\n" +
+		"lifecycle: accepted\nrevision: 1\nfeatures: [F-import-retries]\n---\n\n" +
+		"No trailing newline here."
+	testutil.WriteFile(t, root, wtDraft, wtContent)
+	// The draft is committed so the canonical worktree stays clean: an
+	// uncommitted file blocks publication's fast-forward merge.
+	testutil.CommitAll(t, root, "stage worktree draft")
+	wtPath := "factory/decisions/D-staged-worktree.md"
+	prop2 := callTyped[v1.ProposeChangeOutput](t, server, "propose_change", map[string]any{
+		"change_set_id":     "cs-staged-wt",
+		"operation_id":      "op-staged-wt",
+		"expected_base_sha": testutil.HeadSHA(t, root),
+		"records": []map[string]any{{
+			"path":         wtPath,
+			"content_path": wtDraft,
+		}},
+		"request_id": "prop-staged-wt",
+	})
+	if len(prop2.Records) != 1 ||
+		prop2.Records[0].Digest != fileDigest(t, filepath.Join(root, wtDraft)) {
+		t.Errorf("worktree staged digest %v != file digest %q",
+			prop2.Records, fileDigest(t, filepath.Join(root, wtDraft)))
+	}
+	conf2 := callTyped[v1.ConfirmPublicationOutput](t, server, "confirm_publication", map[string]any{
+		"operation_id":  "op-staged-wt",
+		"change_digest": prop2.ChangeDigest,
+		"request_id":    "conf-staged-wt",
+	})
+	if conf2.Status != "published" {
+		t.Fatalf("worktree staged publication failed: %+v", conf2)
+	}
+	published2, rerr := os.ReadFile(filepath.Join(root, filepath.FromSlash(wtPath)))
+	if rerr != nil || string(published2) != wtContent {
+		t.Errorf("worktree staged content wrong: %q (%v)", published2, rerr)
+	}
+}
+
 // TestLostAckReplay: a confirmation succeeds but its acknowledgment is lost
 // with the server process. A replay after restart recognizes the accepted
 // Git commit instead of publishing twice, and the acknowledgment then

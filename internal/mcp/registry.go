@@ -163,6 +163,30 @@ func (r *Registry) Close() error {
 	return firstErr
 }
 
+// Log returns the registry's diagnostics logger.
+func (r *Registry) Log() func(msg, detail string) { return r.log }
+
+// Refresh reloads factory/project.yaml of a session and rebuilds its
+// catalog and foreman, releasing any state database handle of the previous
+// foreman. configure_project uses it so a newly written or replaced
+// configuration takes effect immediately, in this server process.
+func (r *Registry) Refresh(ctx context.Context, s *Session) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if s.Foreman != nil {
+		if err := s.Foreman.Close(); err != nil {
+			r.log("state database close failed", err.Error())
+		}
+		s.Foreman = nil
+	}
+	s.Catalog = nil
+	if err := r.attach(s, ctx); err != nil {
+		return err
+	}
+	r.log("session refreshed", "worktree "+s.Repo.WorktreeRoot+" config "+string(s.Source))
+	return nil
+}
+
 // attach loads factory/project.yaml and builds the catalog and foreman of a
 // session. A missing configuration leaves the session unconfigured without
 // an error; an invalid one fails the call so the owner sees the parse error.

@@ -153,9 +153,16 @@ type PendingWrite struct {
 	Kind           string   `json:"kind"`
 	ProposalRef    string   `json:"proposal_ref"`
 	Paths          []string `json:"paths"`
-	Status         string   `json:"status"` // pending | acknowledged | superseded
-	CreatedAt      string   `json:"created_at"`
-	AcknowledgedAt string   `json:"acknowledged_at,omitempty"`
+	// ChangeDigest is the digest confirm_publication must carry for this
+	// change set; the ledger records it so a lost response never forces a
+	// client-side recomputation.
+	ChangeDigest string `json:"change_digest,omitempty"`
+	// ExpectedDigests maps every record path to the sha256 of its proposed
+	// content, so the owner can verify the change set before confirming.
+	ExpectedDigests map[string]string `json:"expected_digests,omitempty"`
+	Status          string            `json:"status"` // pending | acknowledged | superseded
+	CreatedAt       string            `json:"created_at"`
+	AcknowledgedAt  string            `json:"acknowledged_at,omitempty"`
 }
 
 // GetRunOutput is the full view of one run.

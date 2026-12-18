@@ -37,7 +37,7 @@ func (r *Repo) LoadProjectConfig(ctx context.Context) (*v1.ProjectConfig, Projec
 	data, err := os.ReadFile(filepath.Join(r.WorktreeRoot, ConfigPath))
 	switch {
 	case err == nil:
-		cfg, perr := parseProjectConfig(data, ConfigPath)
+		cfg, perr := ParseProjectConfig(data, ConfigPath)
 		if perr != nil {
 			return nil, "", perr
 		}
@@ -51,7 +51,7 @@ func (r *Repo) LoadProjectConfig(ctx context.Context) (*v1.ProjectConfig, Projec
 		if err != nil {
 			continue
 		}
-		cfg, perr := parseProjectConfig(data, ConfigPath+"@"+ref)
+		cfg, perr := ParseProjectConfig(data, ConfigPath+"@"+ref)
 		if perr != nil {
 			return nil, "", perr
 		}
@@ -64,8 +64,10 @@ func (r *Repo) LoadProjectConfig(ctx context.Context) (*v1.ProjectConfig, Projec
 	return nil, ConfigMissing, nil
 }
 
-// parseProjectConfig decodes and validates factory/project.yaml.
-func parseProjectConfig(data []byte, where string) (*v1.ProjectConfig, *v1.Error) {
+// ParseProjectConfig decodes and validates factory/project.yaml content.
+// It is exported so the configure_project flow can round-trip the
+// configuration it is about to write.
+func ParseProjectConfig(data []byte, where string) (*v1.ProjectConfig, *v1.Error) {
 	var cfg v1.ProjectConfig
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, v1.NewError(v1.CodeCatalogError, "parse %s: %v", where, err).
@@ -80,7 +82,7 @@ func parseProjectConfig(data []byte, where string) (*v1.ProjectConfig, *v1.Error
 		return nil, v1.NewError(v1.CodeCatalogError, "%s: project_id is required", where).
 			WithDetails(map[string]any{"path": where})
 	}
-	if !validUUID(cfg.ProjectID) {
+	if !ValidUUID(cfg.ProjectID) {
 		return nil, v1.NewError(v1.CodeCatalogError,
 			"%s: project_id %q is not a UUID", where, cfg.ProjectID).
 			WithDetails(map[string]any{"path": where, "project_id": cfg.ProjectID})
@@ -110,8 +112,8 @@ func (r *Repo) RefExists(ctx context.Context, ref string) bool {
 	return err == nil
 }
 
-// validUUID performs a loose UUID shape check (8-4-4-4-12 hexadecimal).
-func validUUID(s string) bool {
+// ValidUUID performs a loose UUID shape check (8-4-4-4-12 hexadecimal).
+func ValidUUID(s string) bool {
 	if len(s) != 36 {
 		return false
 	}

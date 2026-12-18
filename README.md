@@ -34,11 +34,11 @@ turns a repository into a factory floor:
   lazily, so the server starts fine outside any worktree.
 
 The server speaks MCP over stdio (protocol on stdout, diagnostics on
-stderr) and exposes nineteen tools:
+stderr) and exposes twenty tools:
 
 | Area | Tools |
 |---|---|
-| Catalog | `factory_info`, `list_features`, `get_record`, `search_memory`, `get_context` |
+| Catalog | `factory_info`, `configure_project`, `list_features`, `get_record`, `search_memory`, `get_context` |
 | Runs | `start_run`, `find_runs`, `get_run`, `claim_step`, `claim_features`, `save_checkpoint`, `submit_result`, `resolve_blocker` |
 | Publications | `propose_change`, `confirm_publication`, `ack_write`, `list_pending_writes` |
 | Impact | `analyze_impact`, `record_impact_disposition` |

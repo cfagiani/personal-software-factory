@@ -1,11 +1,20 @@
 package v1
 
-// RecordChange is one document change inside a proposed change set.
+// RecordChange is one document change inside a proposed change set. The
+// record content is carried inline or staged from a file, never both:
+// staged bytes keep the proposal identical to the source document.
 type RecordChange struct {
 	// Path is a repository-relative catalog path under factory/.
 	Path string `json:"path"`
-	// Content is the full new file content.
-	Content string `json:"content"`
+	// Content is the full new file content. Mutually exclusive with
+	// ContentPath; exactly one of the two carries the record bytes.
+	Content string `json:"content,omitempty"`
+	// ContentPath optionally names a file whose exact bytes are the record
+	// content. Relative paths resolve under the run directory (when the
+	// proposal is linked to a run) or the worktree root; absolute paths are
+	// used as given. The server reads the file and computes the digests,
+	// so no content is re-typed into the request.
+	ContentPath string `json:"content_path,omitempty"`
 	// ExpectedDigest is the sha256 of the current canonical content at the
 	// path. It must be empty exactly when the path does not exist yet, so a
 	// proposal either creates a new document or updates a known revision.
@@ -36,6 +45,9 @@ type ProposedRecord struct {
 	Path   string `json:"path"`
 	Action string `json:"action"` // created or updated
 	Digest string `json:"digest"`
+	// SourcePath is the file the server read when the record was staged
+	// with content_path; it is empty for inline content.
+	SourcePath string `json:"source_path,omitempty"`
 }
 
 // ProposeChangeOutput describes the prepared proposal commit.
@@ -60,7 +72,12 @@ type ConfirmPublicationInput struct {
 	// ChangeDigest must match the digest returned by the proposal step;
 	// the confirmation is recorded against the exact change content.
 	ChangeDigest string `json:"change_digest"`
-	RequestID    string `json:"request_id"`
+	// RecordDigests optionally carries the per-record digests the caller
+	// holds (for example captured from the proposal response or computed
+	// from the staged sources). When they disagree with the ledger, the
+	// mismatch error names the differing record paths.
+	RecordDigests map[string]string `json:"record_digests,omitempty"`
+	RequestID     string            `json:"request_id"`
 }
 
 // ConfirmPublicationOutput reports the publication result.

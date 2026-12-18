@@ -14,8 +14,10 @@ repository's worktree root as an absolute path as the `repo` argument on
 every factory tool call — one server instance serves every repository on the
 host:
 
-- Start with `factory_info`; if the project is not configured, walk the
-  `project-definition` workflow instead of guessing.
+- Start with `factory_info`; if it reports `configured: false`, bootstrap
+  the repository with `configure_project` (it writes and commits
+  `factory/project.yaml`), then walk the `project-definition` workflow
+  instead of guessing.
 - "Continue"/"resume" means: find the active run for this worktree
   (`find_runs`), reconcile pending writes (`list_pending_writes`,
   `ack_write`), claim the current step and continue.

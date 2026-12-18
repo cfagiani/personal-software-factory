@@ -107,7 +107,7 @@ opencode api GET /api/command   # /factory-list /factory-start /factory-revise
 
 Note: `opencode mcp list` shows config-declared servers only, not the one
 the plugin registers; use the API or the service log
-(`mcp connected server=factory tools=19`) instead.
+(`mcp connected server=factory tools=20`) instead.
 
 ### Update and uninstall
 

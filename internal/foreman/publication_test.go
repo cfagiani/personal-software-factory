@@ -496,6 +496,156 @@ func TestRecordImpactDispositionValidation(t *testing.T) {
 	}
 }
 
+func TestProposeChangeStagedContent(t *testing.T) {
+	root, fm := newForemanRepo(t)
+	ctx := context.Background()
+	base := testutil.HeadSHA(t, root)
+
+	// A draft document with a deliberate trailing-newline state. The staged
+	// proposal must carry the file's exact bytes, not a re-typed copy.
+	draft := "factory/decisions/D-staged.md"
+	testutil.WriteFile(t, root, draft, "# Staged\n\nBody.\n\n\n")
+
+	in := v1.ProposeChangeInput{
+		ChangeSetID: "cs-staged", OperationID: "op-staged", ExpectedBaseSHA: base,
+		Records:     []v1.RecordChange{{Path: draft, ContentPath: draft}},
+		RequestID:   "prop-staged",
+	}
+	out := mustPropose(t, fm, in)
+	wantDigest := digestOfFile(t, filepath.Join(root, draft))
+	if len(out.Records) != 1 {
+		t.Fatalf("unexpected records: %+v", out.Records)
+	}
+	if out.Records[0].Digest != wantDigest {
+		t.Errorf("staged digest %q != file digest %q", out.Records[0].Digest, wantDigest)
+	}
+	if out.Records[0].SourcePath == "" {
+		t.Error("staged record does not report its source path")
+	}
+
+	// The ledger carries the change digest and the per-record digests, so a
+	// lost propose response never forces a client-side recomputation.
+	writes, err := fm.ListPendingWrites(ctx, v1.ListPendingWritesInput{})
+	if err != nil {
+		t.Fatalf("list pending writes: %v", err)
+	}
+	if len(writes.Writes) != 1 {
+		t.Fatalf("ledger entries: %+v", writes.Writes)
+	}
+	if writes.Writes[0].ChangeDigest != out.ChangeDigest {
+		t.Errorf("ledger change digest %q != proposed %q",
+			writes.Writes[0].ChangeDigest, out.ChangeDigest)
+	}
+	if writes.Writes[0].ExpectedDigests[draft] != wantDigest {
+		t.Errorf("ledger expected digest %q != %q",
+			writes.Writes[0].ExpectedDigests[draft], wantDigest)
+	}
+
+	// A retry of the same request answers from the receipt.
+	replay := mustPropose(t, fm, in)
+	if !replay.RequestReused || replay.ChangeDigest != out.ChangeDigest {
+		t.Errorf("staged retry not reused: %+v", replay)
+	}
+
+	// A fresh request under the same change set reuses the proposal commit:
+	// the staged content matches the proposal byte for byte.
+	again := mustPropose(t, fm, v1.ProposeChangeInput{
+		ChangeSetID: "cs-staged", OperationID: "op-staged-2", ExpectedBaseSHA: base,
+		Records:   []v1.RecordChange{{Path: draft, ContentPath: draft}},
+		RequestID: "prop-staged-2",
+	})
+	if again.ProposalCommit != out.ProposalCommit {
+		t.Errorf("second proposal built a different commit: %q != %q",
+			again.ProposalCommit, out.ProposalCommit)
+	}
+}
+
+func TestProposeChangeStagedContentErrors(t *testing.T) {
+	root, fm := newForemanRepo(t)
+	ctx := context.Background()
+	base := testutil.HeadSHA(t, root)
+
+	cases := []struct {
+		name string
+		rec  v1.RecordChange
+	}{
+		{"both-content-and-path", v1.RecordChange{
+			Path: "factory/decisions/D-se1.md", Content: "x\n", ContentPath: "factory/decisions/D-se1.md",
+		}},
+		{"missing-file", v1.RecordChange{
+			Path: "factory/decisions/D-se2.md", ContentPath: "factory/decisions/missing.md",
+		}},
+		{"path-traversal", v1.RecordChange{
+			Path: "factory/decisions/D-se3.md", ContentPath: "../outside.md",
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := fm.ProposeChange(ctx, v1.ProposeChangeInput{
+				ChangeSetID: "cs-se-" + tc.name, OperationID: "op-se-" + tc.name,
+				ExpectedBaseSHA: base,
+				Records:         []v1.RecordChange{tc.rec},
+				RequestID:       "prop-se-" + tc.name,
+			})
+			if errorCode(t, err) != v1.CodeInvalidRequest {
+				t.Fatalf("expected INVALID_REQUEST for %s, got %v", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestConfirmMismatchNamesDifferingRecords(t *testing.T) {
+	root, fm := newForemanRepo(t)
+	ctx := context.Background()
+	base := testutil.HeadSHA(t, root)
+	prop := mustPropose(t, fm, v1.ProposeChangeInput{
+		ChangeSetID: "cs-mm", OperationID: "op-mm", ExpectedBaseSHA: base,
+		Records: []v1.RecordChange{
+			{Path: "factory/decisions/D-mm1.md", Content: "# M1\n"},
+			{Path: "factory/decisions/D-mm2.md", Content: "# M2\n"},
+		},
+		RequestID: "prop-mm",
+	})
+	writes, err := fm.ListPendingWrites(ctx, v1.ListPendingWritesInput{})
+	if err != nil {
+		t.Fatalf("list pending writes: %v", err)
+	}
+	expected := writes.Writes[0].ChangeDigest
+
+	_, err = fm.ConfirmPublication(ctx, v1.ConfirmPublicationInput{
+		OperationID: "op-mm", ChangeDigest: strings.Repeat("a", 64),
+		RecordDigests: map[string]string{
+			"factory/decisions/D-mm1.md": prop.Records[0].Digest, // matches the ledger
+			"factory/decisions/D-mm2.md": strings.Repeat("b", 64), // drifted
+		},
+		RequestID: "conf-mm",
+	})
+	if errorCode(t, err) != v1.CodeInvalidRequest {
+		t.Fatalf("expected INVALID_REQUEST for a wrong change digest, got %v", err)
+	}
+	var de *v1.Error
+	if !errors.As(err, &de) {
+		t.Fatalf("expected a v1.Error, got %T", err)
+	}
+	if de.Details["expected"] != expected {
+		t.Errorf("error expected digest %v != ledger %q", de.Details["expected"], expected)
+	}
+	records, ok := de.Details["expected_records"].(map[string]string)
+	if !ok || len(records) != 2 {
+		t.Errorf("error does not carry the expected record digests: %v", de.Details["expected_records"])
+	}
+	differing, ok := de.Details["differing_records"].([]map[string]any)
+	if !ok || len(differing) != 1 {
+		t.Fatalf("expected one differing record, got %v", de.Details["differing_records"])
+	}
+	if differing[0]["path"] != "factory/decisions/D-mm2.md" {
+		t.Errorf("differing record path = %v, want D-mm2.md", differing[0]["path"])
+	}
+	if differing[0]["actual"] != strings.Repeat("b", 64) {
+		t.Errorf("differing record actual = %v", differing[0]["actual"])
+	}
+}
+
 // digestOfFile returns the sha256 digest of a file on disk.
 func digestOfFile(t *testing.T, path string) string {
 	t.Helper()

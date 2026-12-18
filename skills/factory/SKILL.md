@@ -21,13 +21,55 @@ happens to start in. Linked worktrees share the run database through the
 Git common directory, so a run started in one worktree is visible from
 every worktree of the repository.
 
+## Content digests
+
+Content digests are the sha256 hex of the raw bytes — no prefix, no
+normalization. macOS: `shasum -a 256 <file>`; Linux: `sha256sum <file>`.
+The digest pinned by `save_checkpoint` and the digest submitted to
+interview steps must both match the file's current bytes. File-writing
+tools may normalize trailing whitespace and newlines, so verify the bytes
+after writing any document intended for publication.
+
+Verification snippets must run on the host shell, which is not necessarily
+bash: keep them POSIX-sh compatible (no bash-only array syntax such as
+`declare -A`) or run them explicitly under `bash`, and sanity-check that
+a loop actually iterated (print a count) before trusting its output.
+
+## Bootstrap
+
+`factory_info` reporting `configured: false` means `factory/project.yaml`
+is missing. The configuration is plain YAML committed with Git — it is
+**not** publishable through `propose_change` ("project configuration, not
+a publishable document"), so it never travels through the change-set
+ledger:
+
+```yaml
+schema_version: 1
+project_id: 3f1a9c2e-8b4d-4e6a-9c1d-2a5e7f0b1c3d  # any UUID, required
+canonical_branch: main                             # the branch carrying the catalog, required
+remote: origin/main                                # optional; publication then goes through the remote merge process
+```
+
+Prefer the `configure_project` tool: it generates the UUID, defaults
+`canonical_branch` to the current branch (this works even before the
+first commit — an unborn branch such as `main` counts), commits the
+file and returns the resolved `factory_info`. It is idempotent per
+`request_id` and refuses to overwrite an existing configuration unless
+`replace: true` is passed. Pass `canonical_branch` explicitly when HEAD
+is detached or the current branch is not the branch that will carry the
+catalog. If you write the file by hand instead, `project_id` must be a
+UUID and the file must be committed with Git before `start_run` works.
+Once the project is configured, start the project-definition workflow
+instead of guessing at catalog content.
+
 ## Start every session
 
 1. Call `factory_info` with the current worktree's absolute path as `repo`.
    It reports the resolved project, canonical branch, state database,
    worktree root and runs directory. If it says `configured: false`, the
-   repository is not a factory project yet: route the user to the project
-   definition workflow instead of guessing.
+   repository is not a factory project yet: bootstrap it (see Bootstrap
+   above), then route the user to the project definition workflow instead
+   of guessing.
 2. Call `get_run`/`find_runs` for this worktree when the user says
    "continue" — an unfinished run outranks any new work.
 
@@ -60,6 +102,14 @@ Every run step follows the same loop:
    around it: submit the same call with a `blocker` (`question`,
    `conflict`, `ownership`, `verification` or `publication`). Later,
    `resolve_blocker` resumes the run with a recorded resolution.
+
+While a run is paused by an open blocker, every mutating call fails with
+`BLOCKED_BY_RUN` — resolve the blocker first. After `resolve_blocker` the
+earlier claim is no longer live: claim the step again (generation 0
+claims afresh) before `save_checkpoint` or `submit_result`, or the call
+fails with `STALE_CLAIM`. The approval gates follow exactly this
+ordering: pause → resolve with the recorded approval → re-claim →
+submit with the blocker ID.
 
 `get_context` assembles the run's features, reference lists, durable
 artifacts with digests, pinned revisions, unresolved impact counts and
@@ -100,6 +150,29 @@ in one docs-only change set and submit — interview approval never
 replaces the publication confirmation. When the run completes and its
 publications are acknowledged, the run directory — including the
 temporary discovery material — is discarded automatically.
+
+### Baseline publication
+
+The artifact steps (`write-brief`, `generate-architecture`,
+`reconcile-components`, `enumerate-features`) only generate and checkpoint
+draft content under the run directory — nothing reaches the canonical
+branch yet. `publish-baseline` then does exactly this, in order:
+
+1. Update the front matter of the artifacts the owner accepted at review
+   — `lifecycle: draft` becomes `lifecycle: accepted` (feature seeds stay
+   `status: draft`) — keeping stable IDs and revision history.
+2. Publish the brief, both architecture documents, every component, the
+   decisions and the seeds together in **one** docs-only change set, linked
+   to the run with `run_id`. Stage the approved drafts with `content_path`
+   so the server reads their exact bytes (see Publications).
+3. Verify every returned record digest against the source files, then
+   `confirm_publication` with the captured `change_digest`, then `ack_write`
+   the operation once the canonical branch carries it.
+4. Read the canonical head **after** publication and submit `publish-baseline`
+   with that `canonical_commit`, the `architecture_paths` and the `seed_ids`.
+   The server re-reads the canonical branch and refuses completion unless the
+   baseline is complete and every architecture reference resolves — a chat
+   summary, a template-only file or a checkpoint cannot satisfy this gate.
 
 Active runs on `project-definition@1` keep their shipped v1 definition;
 only new runs pin v2.
@@ -175,7 +248,31 @@ Steps: `select-baseline` → `revise-root-spec` → `impact-search` →
 
 - `propose_change` prepares a docs-only change set (paths under `factory/`,
   `.md`/`.json` only; updates carry `expected_digest` of the current
-  content). `confirm_publication` publishes exactly the confirmed digest.
+  content). Each record carries inline `content` or a `content_path`
+  naming a file to stage: relative paths resolve under the run directory
+  (run-linked proposals) or the worktree root, absolute paths are used as
+  given. Never re-type document content into the call — stage the file
+  you wrote, so the server hashes its exact bytes and the digests match
+  your source.
+- Verify before confirming: after `propose_change` and before
+  `confirm_publication`, check every returned record digest against the
+  intended source (`shasum -a 256` / `sha256sum` on the staged file, or
+  the `expected_digests` the ledger reports). On a mismatch, fix the
+  source or the payload and re-propose — never confirm a mismatched
+  change set. A confirm mismatch error carries the expected `change_digest`
+  and the proposed per-record digests; `list_pending_writes` reports both
+  for every pending operation.
+- Capture the full `propose_change` response — `change_digest` plus the
+  per-record digests — before confirming. If `change_digest` is lost,
+  replay `propose_change` with the same `request_id` and payload (the
+  idempotent receipt returns the cached result) or read the expected value
+  from the confirm error details or `list_pending_writes`. Never
+  reimplement the server's digest computation client-side: shell JSON
+  construction and Go's encoding differ and produce wrong values.
+- `confirm_publication` publishes exactly the confirmed digest. Pass the
+  digests you captured as `record_digests` (path → digest): when they
+  disagree with the ledger, the mismatch error names the differing record
+  paths with both digests instead of leaving you to diff by hand.
 - Link every publication that belongs to a run with `run_id` so run cleanup
   and ledger checks can find it.
 - `ack_write` acknowledges one operation after the canonical branch

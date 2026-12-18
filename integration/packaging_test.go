@@ -284,8 +284,8 @@ func TestPluginPackages(t *testing.T) {
 			if err != nil {
 				t.Fatalf("list tools: %v", err)
 			}
-			if len(tools.Tools) != 19 {
-				t.Errorf("expected 19 tools, got %d: %v", len(tools.Tools), toolNames(tools))
+			if len(tools.Tools) != 20 {
+				t.Errorf("expected 20 tools, got %d: %v", len(tools.Tools), toolNames(tools))
 			}
 
 			requirePluginRepoError(t, callTool(t, session, "factory_info", map[string]any{}),

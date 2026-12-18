@@ -1040,6 +1040,8 @@ func markReused(out any) {
 		o.RequestReused = true
 	case *v1.ClaimFeaturesOutput:
 		o.RequestReused = true
+	case *v1.ConfigureProjectOutput:
+		o.RequestReused = true
 	}
 }
 
@@ -1096,7 +1098,9 @@ func (f *Foreman) fenceGeneration(tx *runstore.Tx, run *runstore.Run, generation
 	if err != nil {
 		if errors.Is(err, runstore.ErrNotFound) {
 			return v1.NewError(v1.CodeStaleClaim,
-				"no live claim for step %q of run %s; claim the step first", run.CurrentStep, run.ID)
+				"no live claim for step %q of run %s; claim the step again with claim_step "+
+					"(generation 0 claims afresh and supersedes a stale claim)",
+				run.CurrentStep, run.ID)
 		}
 		return err
 	}
@@ -1191,10 +1195,13 @@ func blockerFor(b runstore.Blocker) v1.Blocker {
 func pendingWriteFor(w runstore.PendingWrite) v1.PendingWrite {
 	out := v1.PendingWrite{
 		OperationID: w.ID, RunID: w.RunID, ProjectID: w.ProjectID,
-		Kind: w.Kind, ProposalRef: w.ProposalRef, Status: w.Status,
-		CreatedAt: w.CreatedAt, AcknowledgedAt: w.AcknowledgedAt,
+		Kind: w.Kind, ProposalRef: w.ProposalRef, ChangeDigest: w.ChangeDigest,
+		Status: w.Status, CreatedAt: w.CreatedAt, AcknowledgedAt: w.AcknowledgedAt,
 	}
 	_ = json.Unmarshal([]byte(w.Paths), &out.Paths)
+	if digests := unmarshalStringMap(w.ExpectedDigests); len(digests) > 0 {
+		out.ExpectedDigests = digests
+	}
 	return out
 }
 

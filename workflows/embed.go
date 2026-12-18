@@ -81,12 +81,13 @@ func Parse(data []byte) (*Definition, error) {
 	return &def, nil
 }
 
-// Names lists the available workflow keys.
+// Names lists the available workflow keys, once per key.
 func Names() []string {
 	entries, err := FS.ReadDir(".")
 	if err != nil {
 		return nil
 	}
+	seen := map[string]bool{}
 	var names []string
 	for _, e := range entries {
 		name := e.Name()
@@ -95,9 +96,10 @@ func Names() []string {
 		}
 		base := strings.TrimSuffix(name, ".yaml")
 		key, _, ok := strings.Cut(base, "@")
-		if !ok {
+		if !ok || seen[key] {
 			continue
 		}
+		seen[key] = true
 		names = append(names, key)
 	}
 	sort.Strings(names)

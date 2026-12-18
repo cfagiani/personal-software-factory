@@ -6,7 +6,10 @@
 // canonical branch without a newer specification appearing. The revision
 // line adds baseline capture, a closed impact queue, atomic feature
 // ownership, batched spec publication and a closeout whose stale evidence
-// can never advance a feature.
+// can never advance a feature. The project-definition interview steps add
+// two gates of their own: discovery material must be registered with a
+// checkpoint (path and digest only, never content), and a review step may
+// only advance on the recorded approval of a resolved question blocker.
 //
 // All Git, catalog and run-file reads happen before the submission
 // transaction starts, never inside it.
@@ -17,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -106,7 +110,7 @@ func (f *Foreman) validateStepSemantics(ctx context.Context, store *runstore.Sto
 
 	switch def.Key {
 	case "project-definition":
-		return f.checkProjectDefinitionStep(snapshot, step.ID, in.Outputs)
+		return f.checkProjectDefinitionStep(ctx, store, run, snapshot, step.ID, in.Outputs)
 	case "feature-implementation":
 		return f.checkFeatureImplementationStep(ctx, store, run, snapshot, step.ID, in.Outputs)
 	case "feature-revision":
@@ -118,11 +122,25 @@ func (f *Foreman) validateStepSemantics(ctx context.Context, store *runstore.Sto
 
 // --- project definition ---------------------------------------------------
 
-// checkProjectDefinitionStep validates the baseline publication: the caller
-// must read the canonical commit after publishing, and the baseline must be
-// complete with every architecture reference resolved.
-func (f *Foreman) checkProjectDefinitionStep(snapshot *catalog.CatalogSnapshot,
-	stepID string, outputs map[string]any) error {
+// checkProjectDefinitionStep validates the project-definition steps: the
+// interview steps must register their discovery material with a checkpoint,
+// the review steps may only advance on the recorded approval of a resolved
+// question blocker, and the baseline publication must be read from the
+// canonical commit with the baseline complete and every architecture
+// reference resolved.
+func (f *Foreman) checkProjectDefinitionStep(ctx context.Context, store *runstore.Store,
+	run *runstore.Run, snapshot *catalog.CatalogSnapshot, stepID string,
+	outputs map[string]any) error {
+	switch stepID {
+	case "interview-brief":
+		return f.checkDiscoveryStep(ctx, store, run.ID, outputs,
+			"brief_discovery_path", "brief_discovery_digest")
+	case "interview-architecture":
+		return f.checkDiscoveryStep(ctx, store, run.ID, outputs,
+			"architecture_discovery_path", "architecture_discovery_digest")
+	case "review-brief", "review-architecture":
+		return checkApprovalBlocker(ctx, store, run.ID, outputs)
+	}
 	if stepID != "publish-baseline" {
 		return nil
 	}
@@ -153,6 +171,87 @@ func (f *Foreman) checkProjectDefinitionStep(snapshot *catalog.CatalogSnapshot,
 		return notFoundError("the published baseline is incomplete", missing)
 	}
 	return validateBaseline(snapshot)
+}
+
+// checkDiscoveryStep is the interview gate: the step's discovery material
+// must be registered with a checkpoint. The run state pins the file's path
+// and content digest — never its content — so an interrupted interview
+// resumes from the material and the file stays under the run directory,
+// untracked and outside every publication change set.
+func (f *Foreman) checkDiscoveryStep(ctx context.Context, store *runstore.Store, runID string,
+	outputs map[string]any, pathKey, digestKey string) error {
+	claimPath, _ := outputs[pathKey].(string)
+	claimDigest, _ := outputs[digestKey].(string)
+	if strings.TrimSpace(claimPath) == "" || strings.TrimSpace(claimDigest) == "" {
+		return v1.NewError(v1.CodeInvalidRequest, "%s and %s are required", pathKey, digestKey)
+	}
+	var refs []runstore.FileRef
+	err := store.Transaction(ctx, func(tx *runstore.Tx) error {
+		list, lerr := tx.ListFileRefs(runID)
+		refs = list
+		return lerr
+	})
+	if err != nil {
+		return err
+	}
+	claim := filepath.Clean(claimPath)
+	for _, ref := range refs {
+		stored := filepath.Clean(ref.Path)
+		if stored != claim && !strings.HasSuffix(stored, "/"+claim) {
+			continue
+		}
+		if ref.Digest != claimDigest {
+			return v1.NewError(v1.CodeInvalidRequest,
+				"%s %s does not match the checkpointed digest; save_checkpoint the current discovery material before submitting",
+				pathKey, claimPath)
+		}
+		return nil
+	}
+	return v1.NewError(v1.CodeInvalidRequest,
+		"%s %s is not registered with a checkpoint; save the discovery material under the run directory and save_checkpoint it before submitting",
+		pathKey, claimPath)
+}
+
+// checkApprovalBlocker is the explicit approval gate of the review steps:
+// the step may only advance with the ID of this run's question blocker,
+// resolved with the owner's recorded approval. Continuing the conversation
+// is not approval, and the gate never stands in for the publication
+// confirmation process.
+func checkApprovalBlocker(ctx context.Context, store *runstore.Store, runID string,
+	outputs map[string]any) error {
+	blockerID, _ := outputs["approval_blocker_id"].(string)
+	if strings.TrimSpace(blockerID) == "" {
+		return v1.NewError(v1.CodeInvalidRequest,
+			"approval_blocker_id is required; pause with a question blocker and resolve it with the owner's explicit approval")
+	}
+	var blocker *runstore.Blocker
+	err := store.Transaction(ctx, func(tx *runstore.Tx) error {
+		b, gerr := tx.GetBlocker(blockerID)
+		blocker = b
+		if errors.Is(gerr, runstore.ErrNotFound) {
+			return nil
+		}
+		return gerr
+	})
+	if err != nil {
+		return err
+	}
+	if blocker == nil || blocker.RunID != runID {
+		return v1.NewError(v1.CodeNotFound, "approval blocker %s does not belong to run %s", blockerID, runID)
+	}
+	if blocker.Kind != string(v1.BlockerQuestion) {
+		return v1.NewError(v1.CodeInvalidRequest,
+			"the approval gate pauses with a question blocker; %s is %q", blockerID, blocker.Kind)
+	}
+	if blocker.Status != "resolved" {
+		return v1.NewError(v1.CodeInvalidRequest,
+			"approval blocker %s is still open; the owner has not approved the discovery yet", blockerID)
+	}
+	if strings.TrimSpace(blocker.Resolution) == "" {
+		return v1.NewError(v1.CodeInvalidRequest,
+			"approval blocker %s carries no recorded resolution", blockerID)
+	}
+	return nil
 }
 
 const (

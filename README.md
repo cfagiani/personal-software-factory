@@ -44,10 +44,17 @@ stderr) and exposes nineteen tools:
 | Impact | `analyze_impact`, `record_impact_disposition` |
 
 Workflows are versioned YAML definitions embedded in the binary
-(`workflows/`): `project-definition@1`, `feature-implementation@1` and
-`feature-revision@1`. Semantic checks gate each step's submission against
-the pinned workflow, the catalog and the run's own history — stale
-specifications, unmerged closeouts and invalid status transitions are
+(`workflows/`): `project-definition@2`, `feature-implementation@1` and
+`feature-revision@1`; the superseded `project-definition@1` stays shipped
+so active runs keep their pinned definition. Project definition begins
+with conversational requirements-discovery interviews (shared guidelines
+and per-topic profiles under `skills/factory/interviews/`): discovery
+material is temporary and untracked under the run directory, durable
+documents are generated only after an explicit owner approval gate, and
+the temporary material is discarded once the run completes. Semantic
+checks gate each step's submission against the pinned workflow, the
+catalog and the run's own history — stale specifications, unmerged
+closeouts, unapproved discovery and invalid status transitions are
 refused, never papered over.
 
 ## Repository layout
@@ -66,7 +73,7 @@ internal/publication   docs-only change set publication and acknowledgment
 internal/validate      catalog contract rules (revisions, transitions, evidence)
 internal/testutil      test helpers: temp repos, worktrees, binary builds
 workflows/             versioned workflow definitions (embedded YAML)
-skills/factory         portable agent skill and AGENTS.md project entry
+skills/factory         portable agent skill, interview profiles, AGENTS.md entry
 packaging/             plugin packaging sources: launcher and host manifests
 hosts/                 manual-registration templates and wiring instructions
 integration/           end-to-end tests against real Git repositories

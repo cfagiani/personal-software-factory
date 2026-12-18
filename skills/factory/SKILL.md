@@ -66,14 +66,43 @@ artifacts with digests, pinned revisions, unresolved impact counts and
 candidate features with match reasons — use it before planning or
 dispositioning instead of re-reading every document.
 
-## Project definition (project-definition@1)
+## Project definition (project-definition@2)
 
-Steps: `write-brief` → `generate-architecture` → `reconcile-components` →
-`enumerate-features` → `publish-baseline`. Write each artifact as you go;
-the baseline step fails until brief, both architecture documents, every
-referenced component/interface and the seeds all exist on the canonical
-branch with resolvable references. Review with the owner, then publish the
-baseline in one docs-only change set and submit.
+Steps: `interview-brief` → `review-brief` → `interview-architecture` →
+`review-architecture` → `write-brief` → `generate-architecture` →
+`reconcile-components` → `enumerate-features` → `publish-baseline`.
+
+The interviews are requirements discovery, guided by
+`skills/factory/interviews/INTERVIEW_GUIDELINES.md` plus the
+`PROJECT_BRIEF.md` / `ARCHITECTURE.md` profiles: read the existing
+catalog first, ask only about gaps and changes, classify findings
+(confirmed requirement, preference, constraint, assumption,
+recommendation, decision, open question, out of scope) and keep the
+working discovery material in a Markdown file under the run's directory
+(`factory_info` reports it), registering every revision with
+`save_checkpoint` (kind `discovery`) so an interrupted interview resumes
+from the material. Never write `factory/` documents before approval.
+
+Each `review-*` step is an explicit approval gate: present the
+consolidated discovery, pause with a `question` blocker, and advance only
+after the owner approves and the blocker is resolved with a recorded
+resolution — continuing the conversation is not approval. The server
+refuses a review submission without the resolved approval blocker and an
+interview submission whose discovery file is not checkpointed.
+
+After approval, `write-brief` and `generate-architecture` translate only
+what the owner approved into the catalog documents (update, never
+duplicate; assumptions never become requirements). The baseline step
+fails until brief, both architecture documents, every referenced
+component/interface and the seeds all exist on the canonical branch with
+resolvable references. Review with the owner, then publish the baseline
+in one docs-only change set and submit — interview approval never
+replaces the publication confirmation. When the run completes and its
+publications are acknowledged, the run directory — including the
+temporary discovery material — is discarded automatically.
+
+Active runs on `project-definition@1` keep their shipped v1 definition;
+only new runs pin v2.
 
 ## Feature implementation (feature-implementation@1)
 

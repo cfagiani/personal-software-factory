@@ -1,0 +1,147 @@
+key: project-definition
+version: 2
+title: Project definition
+description: >
+  Establish the durable project baseline through structured owner
+  interviews: brief and architecture discovery with explicit approval, then
+  the same artifact generation, reconciliation and baseline publication as
+  version 1. Discovery material stays temporary and untracked under the run
+  directory; only approved content reaches factory/ documents, and the
+  temporary material is discarded after the run completes.
+steps:
+  - id: interview-brief
+    title: Interview the owner about the project brief
+    instructions: |
+      Follow the shared interview guidelines
+      (skills/factory/interviews/INTERVIEW_GUIDELINES.md) and the project
+      brief profile (skills/factory/interviews/PROJECT_BRIEF.md). Read the
+      existing factory documents first (get_context, list_features,
+      search_memory) and ask only about what is missing, ambiguous,
+      outdated or changed; for an existing project keep the interview
+      incremental and never re-ask what is already established. Conduct the
+      interview conversationally, classify findings per the guidelines and
+      keep the working discovery material in a Markdown file under the run
+      directory reported by factory_info, registering it with save_checkpoint
+      (kind discovery) after every revision so an interrupted interview
+      resumes from the material. Never create or modify factory/ documents
+      in this step.
+    required_outputs:
+      - brief_discovery_path
+      - brief_discovery_digest
+  - id: review-brief
+    title: Review and approve the brief discovery
+    instructions: |
+      Present the consolidated brief discovery to the owner: purpose, users,
+      functional requirements, scope and exclusions, business rules, success
+      criteria, and the confirmed requirements versus assumptions,
+      recommendations and open questions. Explain the proposed changes to
+      the factory documents. Ask for explicit approval and pause the run
+      with a question blocker carrying that request. When the owner approves,
+      resolve the blocker with a resolution that records their explicit
+      approval; when they request changes, revise the discovery material,
+      checkpoint it, present the updated summary and ask again. Continuing
+      the conversation is not approval. Claim the step again after the
+      blocker is resolved and submit it only with the ID of that resolved
+      approval blocker.
+    required_outputs:
+      - approval_blocker_id
+  - id: interview-architecture
+    title: Interview the owner about the architecture
+    instructions: |
+      Follow the shared interview guidelines and the architecture profile
+      (skills/factory/interviews/ARCHITECTURE.md), using the approved brief
+      discovery as context. Gather workload, performance, availability,
+      security, deployment, technology, data, integration, operational and
+      cost requirements without dictating the design. If a finding conflicts
+      with the approved brief or an existing architecture document, pause
+      with a conflict blocker, let the owner resolve it, and never silently
+      modify previously approved requirements. Keep the working discovery
+      material in a Markdown file under the run directory and register it
+      with save_checkpoint (kind discovery) after every revision; resume an
+      interrupted interview from the material. Never create or modify
+      factory/ documents in this step.
+    required_outputs:
+      - architecture_discovery_path
+      - architecture_discovery_digest
+  - id: review-architecture
+    title: Review and approve the architecture discovery
+    instructions: |
+      Present the consolidated architecture discovery to the owner,
+      flagging conflicts with the approved brief or the existing
+      architecture and the assumptions, recommendations and open questions
+      behind it. Explain the proposed changes to the factory documents. Ask
+      for explicit approval and pause the run with a question blocker.
+      Resolve the blocker with the owner's explicit approval, or revise the
+      material, checkpoint it and present again when they request changes.
+      Claim the step again after the blocker is resolved and submit it only
+      with the ID of that resolved approval blocker.
+    required_outputs:
+      - approval_blocker_id
+  - id: write-brief
+    title: Write the project brief
+    instructions: |
+      Translate the approved brief discovery into factory/brief.md in the
+      proposal worktree. Capture users, outcomes, exclusions, constraints
+      and owner, giving the brief a stable ID and revision. Write only what
+      the owner approved: never promote assumptions or recommendations to
+      requirements, and keep unresolved questions visible in the document.
+      For an existing project, update the brief in place and preserve its
+      ID and revision history. Resolve questions that change scope before
+      advancing.
+    required_outputs:
+      - brief_id
+      - brief_revision
+  - id: generate-architecture
+    title: Generate the architecture documents
+    instructions: |
+      Translate the approved architecture discovery into both files under
+      factory/architecture/. In overview.md describe the system boundary,
+      external actors, runtime units, data ownership, trust boundaries and
+      one end-to-end use case. In interfaces.md trace that use case across
+      the proposed components and external systems; for each interface give
+      its ID, producer, consumer, contract, failure behavior and data owner.
+      For a single-component project, document its user or file interface.
+      Record significant choices and rationale in linked decision files,
+      using only decisions the owner accepted. Checkpoint the document paths
+      and content digests before advancing.
+    required_outputs:
+      - overview_path
+      - overview_digest
+      - interfaces_path
+      - interfaces_digest
+  - id: reconcile-components
+    title: Reconcile components
+    instructions: |
+      Generate component files with responsibility, path globs, dependencies
+      and interface IDs. Link them from the architecture documents. Verify
+      that each referenced component, interface and decision resolves in the
+      proposed baseline. Update both views in the same change when
+      decomposition changes a boundary.
+    required_outputs:
+      - component_ids
+      - resolved_references
+  - id: enumerate-features
+    title: Enumerate features
+    instructions: |
+      Generate high-level seed files with stable IDs, outcomes, dependencies,
+      component IDs and draft status. Review the inventory with the owner.
+      Reject duplicate seed keys, unresolved references and prerequisite
+      cycles.
+    required_outputs:
+      - seed_ids
+  - id: publish-baseline
+    title: Review and publish the baseline
+    instructions: |
+      Show the owner the actual brief, both architecture documents,
+      component definitions, decisions and seeds. On confirmation update the
+      accepted artifacts' front matter and publish them together, preserving
+      draft status on seeds. Confirm completion only after reading the
+      canonical commit and validating all required paths, sections and
+      references. A chat summary, template-only file or SQLite checkpoint
+      cannot satisfy this gate. Once the run completes and its publications
+      are acknowledged, the run directory — including the temporary
+      discovery material — is discarded automatically.
+    required_outputs:
+      - canonical_commit
+      - architecture_paths
+      - seed_ids

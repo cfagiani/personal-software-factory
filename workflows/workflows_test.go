@@ -7,25 +7,33 @@ import (
 	"github.com/cfagiani/personal-software-factory/workflows"
 )
 
+// latestShippedVersions is the version workflows.Load(key, 0) resolves for
+// every shipped key. project-definition ships v1 and v2: new runs pin the
+// highest version while active v1 runs keep their pinned definition.
+var latestShippedVersions = map[string]int{
+	"feature-implementation": 1,
+	"feature-revision":       1,
+	"project-definition":     2,
+}
+
 func TestLoadShippedDefinitions(t *testing.T) {
 	names := workflows.Names()
-	want := []string{"feature-implementation", "feature-revision", "project-definition"}
-	if len(names) != len(want) {
-		t.Fatalf("Names() = %v, want %v", names, want)
+	if len(names) != len(latestShippedVersions) {
+		t.Fatalf("Names() = %v, want %d keys", names, len(latestShippedVersions))
 	}
-	for i, n := range want {
-		if names[i] != n {
-			t.Errorf("Names()[%d] = %q, want %q", i, names[i], n)
+	for i, n := range names {
+		if _, ok := latestShippedVersions[n]; !ok {
+			t.Errorf("Names()[%d] = %q is not a shipped workflow key", i, n)
 		}
 	}
 
-	for _, key := range want {
+	for key, wantVersion := range latestShippedVersions {
 		def, raw, err := workflows.Load(key, 0)
 		if err != nil {
 			t.Fatalf("load %s: %v", key, err)
 		}
-		if def.Key != key || def.Version != 1 {
-			t.Errorf("%s: got %s@%d", key, def.Key, def.Version)
+		if def.Key != key || def.Version != wantVersion {
+			t.Errorf("%s: got %s@%d, want %s@%d", key, def.Key, def.Version, key, wantVersion)
 		}
 		if len(def.Steps) == 0 {
 			t.Errorf("%s: no steps", key)
@@ -56,6 +64,85 @@ func TestLoadPinsVersion(t *testing.T) {
 	if _, _, err := workflows.Load("nope", 0); err == nil {
 		t.Error("expected error for unknown key")
 	}
+}
+
+func TestProjectDefinitionVersionsCoexist(t *testing.T) {
+	// Version 1 stays shipped so active runs keep loading the definition
+	// they pinned; version 2 is the interview-driven line new runs pin.
+	v1, raw1, err := workflows.Load("project-definition", 1)
+	if err != nil {
+		t.Fatalf("load project-definition@1: %v", err)
+	}
+	if v1.Version != 1 || len(v1.Steps) != 5 {
+		t.Errorf("project-definition@1 = %d version, %d steps", v1.Version, len(v1.Steps))
+	}
+	if v1.Step("interview-brief") != nil {
+		t.Error("project-definition@1 must not carry the interview steps")
+	}
+
+	v2, raw2, err := workflows.Load("project-definition", 2)
+	if err != nil {
+		t.Fatalf("load project-definition@2: %v", err)
+	}
+	if v2.Version != 2 {
+		t.Errorf("version = %d, want 2", v2.Version)
+	}
+	if workflows.Digest(raw1) == workflows.Digest(raw2) {
+		t.Error("project-definition@1 and @2 must have distinct digests")
+	}
+
+	wantOrder := []string{
+		"interview-brief", "review-brief",
+		"interview-architecture", "review-architecture",
+		"write-brief", "generate-architecture", "reconcile-components",
+		"enumerate-features", "publish-baseline",
+	}
+	if len(v2.Steps) != len(wantOrder) {
+		t.Fatalf("project-definition@2 has %d steps, want %d", len(v2.Steps), len(wantOrder))
+	}
+	for i, id := range wantOrder {
+		if v2.Steps[i].ID != id {
+			t.Errorf("step %d = %q, want %q", i, v2.Steps[i].ID, id)
+		}
+	}
+
+	// The interview steps register their discovery material; the review
+	// steps advance only on the recorded approval blocker.
+	for _, tc := range []struct{ step, pathKey, digestKey string }{
+		{"interview-brief", "brief_discovery_path", "brief_discovery_digest"},
+		{"interview-architecture", "architecture_discovery_path", "architecture_discovery_digest"},
+	} {
+		step := v2.Step(tc.step)
+		if step == nil {
+			t.Fatalf("%s step missing", tc.step)
+		}
+		for _, want := range []string{tc.pathKey, tc.digestKey} {
+			if !hasOutput(step, want) {
+				t.Errorf("%s missing required output %q", tc.step, want)
+			}
+		}
+	}
+	for _, id := range []string{"review-brief", "review-architecture"} {
+		step := v2.Step(id)
+		if step == nil {
+			t.Fatalf("%s step missing", id)
+		}
+		if !hasOutput(step, "approval_blocker_id") {
+			t.Errorf("%s missing required output approval_blocker_id", id)
+		}
+		if !strings.Contains(step.Instructions, "question blocker") {
+			t.Errorf("%s must pause with a question blocker", id)
+		}
+	}
+}
+
+func hasOutput(step *workflows.Step, name string) bool {
+	for _, got := range step.RequiredOutputs {
+		if got == name {
+			return true
+		}
+	}
+	return false
 }
 
 func TestStepOrderAndLookup(t *testing.T) {
@@ -93,28 +180,24 @@ func TestParseRejectsBadDefinitions(t *testing.T) {
 
 func TestShippedInstructionsAreComplete(t *testing.T) {
 	// The project-definition architecture step must demand both documents
-	// and their digests (plan section 6).
-	def, _, err := workflows.Load("project-definition", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	arch := def.Step("generate-architecture")
-	if arch == nil {
-		t.Fatal("generate-architecture step missing")
-	}
-	for _, want := range []string{"overview_path", "overview_digest", "interfaces_path", "interfaces_digest"} {
-		found := false
-		for _, got := range arch.RequiredOutputs {
-			if got == want {
-				found = true
+	// and their digests (plan section 6), in every shipped version.
+	for _, version := range []int{1, 2} {
+		def, _, err := workflows.Load("project-definition", version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		arch := def.Step("generate-architecture")
+		if arch == nil {
+			t.Fatalf("project-definition@%d: generate-architecture step missing", version)
+		}
+		for _, want := range []string{"overview_path", "overview_digest", "interfaces_path", "interfaces_digest"} {
+			if !hasOutput(arch, want) {
+				t.Errorf("project-definition@%d: generate-architecture missing required output %q", version, want)
 			}
 		}
-		if !found {
-			t.Errorf("generate-architecture missing required output %q", want)
+		publish := def.Step("publish-baseline")
+		if publish == nil || !strings.Contains(publish.Instructions, "canonical commit") {
+			t.Errorf("project-definition@%d: publish-baseline must require reading the canonical commit", version)
 		}
-	}
-	publish := def.Step("publish-baseline")
-	if publish == nil || !strings.Contains(publish.Instructions, "canonical commit") {
-		t.Error("publish-baseline must require reading the canonical commit")
 	}
 }

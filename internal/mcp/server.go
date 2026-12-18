@@ -26,7 +26,7 @@ import (
 // Server identity advertised over the protocol.
 const (
 	ServerName    = "factory-mcp"
-	ServerVersion = "0.2.0"
+	ServerVersion = "0.3.0"
 )
 
 // Tool names exposed on the transport. Host adapters map these to their own

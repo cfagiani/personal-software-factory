@@ -199,12 +199,12 @@ type ClaimStepOutput struct {
 	RequestReused  bool     `json:"request_reused,omitempty"`
 }
 
-// CheckpointFile registers one temporary run file (plan or note) stored
-// under the run directory in the Git common directory.
+// CheckpointFile registers one temporary run file (plan, note or discovery
+// material) stored under the run directory in the Git common directory.
 type CheckpointFile struct {
 	// Path is repository-external, under factory/runs/<run-id>/.
 	Path string `json:"path"`
-	// Kind is plan or note.
+	// Kind is plan, note or discovery.
 	Kind string `json:"kind"`
 }
 

@@ -37,18 +37,28 @@ type Store struct {
 }
 
 // Open opens the state database at path, creating parent directories, and
-// migrates it to the current schema. WAL, a five-second busy timeout and
-// foreign keys are configured per connection.
+// migrates it to the current schema. WAL, a ten-second busy timeout,
+// immediate transactions and foreign keys are configured per connection.
 //
-// Concurrent processes may race on first creation: one holds the write lock
-// while migrating, another tries to connect. Open therefore retries on
+// Transactions begin with BEGIN IMMEDIATE so the write lock is taken when
+// the transaction opens, not on the first write. In WAL mode a deferred
+// transaction that has already read cannot upgrade to a write after another
+// writer committed: SQLite fails it with an immediate SQLITE_BUSY and never
+// invokes the busy handler, so two processes racing on the same request
+// would surface a lock error instead of waiting. With the write lock held
+// from the start, the loser waits out the busy timeout, then observes the
+// winner's committed state.
+//
+// Concurrent processes may also race on first creation: one holds the write
+// lock while migrating, another tries to connect. Open therefore retries on
 // SQLITE_BUSY with backoff and enforces WAL mode explicitly, because the
 // DSN pragmas alone do not survive every driver path.
 func Open(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("create state directory: %w", err)
 	}
-	dsn := path + "?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)"
+	dsn := path + "?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)" +
+		"&_txlock=immediate"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open state database: %w", err)
@@ -313,8 +323,32 @@ func applyV1(tx *sql.Tx) error {
 	return nil
 }
 
-// Transaction runs fn inside one short write transaction.
+// maxBusyRetries bounds how many times a transaction retries after a
+// SQLITE_BUSY contention failure.
+const maxBusyRetries = 10
+
+// Transaction runs fn inside one short write transaction. Cross-process
+// contention retries with a bounded backoff: every transaction is short, so
+// a competing writer releases the write lock within milliseconds and the
+// retry simply observes its committed state. fn bodies only touch the
+// database — Git and filesystem work always happens before or after — so
+// re-running fn after a rollback is safe.
 func (s *Store) Transaction(ctx context.Context, fn func(tx *Tx) error) error {
+	var lastErr error
+	for attempt := 0; attempt < maxBusyRetries; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt*5) * time.Millisecond)
+		}
+		lastErr = s.transactionOnce(ctx, fn)
+		if lastErr == nil || !isBusy(lastErr) {
+			return lastErr
+		}
+	}
+	return lastErr
+}
+
+// transactionOnce runs one attempt of Transaction.
+func (s *Store) transactionOnce(ctx context.Context, fn func(tx *Tx) error) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin transaction: %w", err)

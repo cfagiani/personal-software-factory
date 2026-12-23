@@ -91,7 +91,8 @@ type FindRunsInput struct {
 	FeatureID string `json:"feature_id,omitempty"`
 	Component string `json:"component,omitempty"`
 	Worktree  string `json:"worktree,omitempty"`
-	// Status filters one status; empty returns active and paused runs.
+	// Status filters one status (active, paused, completed or cancelled);
+	// "any" disables the filter. Empty returns active and paused runs only.
 	Status RunStatus `json:"status,omitempty"`
 	Limit  int       `json:"limit,omitempty"`
 }

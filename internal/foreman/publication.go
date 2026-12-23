@@ -160,7 +160,7 @@ func (f *Foreman) ProposeChange(ctx context.Context, in v1.ProposeChangeInput) (
 	// answers from the receipt even when the source file drifted since the
 	// original proposal. The idempotency hash covers the request as sent:
 	// the content_path string, never the resolved bytes.
-	records, sources, rerr := f.resolveRecordContent(in.RunID, in.Records)
+	records, sources, rerr := f.resolveRecordContent(ctx, in.RunID, in.Records)
 	if rerr != nil {
 		return v1.ProposeChangeOutput{}, rerr
 	}
@@ -1026,7 +1026,7 @@ func artifactByPath(snapshot *catalog.CatalogSnapshot, path string) *v1.Artifact
 // or under the worktree root otherwise; absolute paths are used as given.
 // Inline records pass through untouched, and the staged path is cleared so
 // the resolved records carry content only.
-func (f *Foreman) resolveRecordContent(runID string,
+func (f *Foreman) resolveRecordContent(ctx context.Context, runID string,
 	records []v1.RecordChange) ([]v1.RecordChange, map[string]string, error) {
 	resolved := make([]v1.RecordChange, len(records))
 	sources := map[string]string{}
@@ -1054,6 +1054,14 @@ func (f *Foreman) resolveRecordContent(runID string,
 		}
 		data, rerr := os.ReadFile(abs)
 		if rerr != nil {
+			// A run-linked relative path whose run directory is gone gets a
+			// targeted diagnosis: finished runs discard their directory once
+			// the last publication is acknowledged.
+			if runID != "" && !filepath.IsAbs(contentPath) {
+				if stale := f.staleRunDirError(ctx, runID, base, contentPath, rec.Path); stale != nil {
+					return nil, nil, stale
+				}
+			}
 			return nil, nil, v1.NewError(v1.CodeInvalidRequest,
 				"record %q: read content_path %s: %v", rec.Path, contentPath, rerr)
 		}
@@ -1064,6 +1072,31 @@ func (f *Foreman) resolveRecordContent(runID string,
 		sources[rec.Path] = abs
 	}
 	return resolved, sources, nil
+}
+
+// staleRunDirError diagnoses a relative content_path whose run directory is
+// gone. A completed or cancelled run discards its directory once the last
+// publication is acknowledged; an active run's directory only disappears by
+// hand. Returns nil when the run directory still exists — then the file
+// itself is simply missing and the caller reports the raw read error.
+func (f *Foreman) staleRunDirError(ctx context.Context, runID, base, contentPath, recordPath string) error {
+	if _, serr := os.Stat(base); serr == nil {
+		return nil // the run directory exists; the file itself is missing
+	}
+	const remedy = "re-stage the file under an active run directory, pass an absolute content_path, or carry the content inline"
+	status := ""
+	if run, rerr := f.readRun(ctx, runID); rerr == nil {
+		status = run.Status
+	}
+	switch status {
+	case string(v1.RunCompleted), string(v1.RunCancelled):
+		return v1.NewError(v1.CodeInvalidRequest,
+			"record %q: content_path %q resolves under the run directory of run %s, which was discarded after the run finished and its publications were acknowledged; %s",
+			recordPath, contentPath, runID, remedy)
+	}
+	return v1.NewError(v1.CodeInvalidRequest,
+		"record %q: content_path %q resolves under the run directory of run %s, which does not exist; %s",
+		recordPath, contentPath, runID, remedy)
 }
 
 // validateStagedRecords applies parse-level catalog checks to the staged

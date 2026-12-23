@@ -206,7 +206,7 @@ func registerRunTools(server *sdk.Server, svc *Services) {
 		func(ctx context.Context, fm *foreman.Foreman, in v1.StartRunInput) (v1.StartRunOutput, error) {
 			return fm.StartRun(ctx, in)
 		})
-	bindRun(server, svc, ToolFindRuns, "Search runs by feature, component, worktree and status. Defaults to active and paused runs.",
+	bindRun(server, svc, ToolFindRuns, "Search runs by feature, component, worktree and status. With no status the result covers active and paused runs only — an empty result does not mean no runs exist; status selects one of active, paused, completed or cancelled, and \"any\" lists every run regardless of status.",
 		func(ctx context.Context, fm *foreman.Foreman, in v1.FindRunsInput) (v1.FindRunsOutput, error) {
 			return fm.FindRuns(ctx, in)
 		})

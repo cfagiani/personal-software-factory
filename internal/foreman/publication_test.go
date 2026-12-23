@@ -1383,3 +1383,92 @@ func TestConfirmPublicationEnforcesCatalogContract(t *testing.T) {
 		t.Errorf("confirm status = %q, want published: %+v", conf.Status, conf)
 	}
 }
+
+// TestProposeChangeStaleRunDirContentPath: a run-linked relative
+// content_path whose run directory is gone gets a targeted diagnosis —
+// a finished run discards its directory after acknowledgment — instead of
+// a raw file-read error.
+func TestProposeChangeStaleRunDirContentPath(t *testing.T) {
+	ctx := context.Background()
+
+	proposeFromRunDir := func(t *testing.T, fm *foreman.Foreman, runID, root string) error {
+		t.Helper()
+		_, err := fm.ProposeChange(ctx, v1.ProposeChangeInput{
+			ChangeSetID: "cs-stale", OperationID: "op-stale", RunID: runID,
+			ExpectedBaseSHA: testutil.HeadSHA(t, root),
+			Records: []v1.RecordChange{{
+				Path: "factory/decisions/D-stale.md", ContentPath: "draft.md",
+			}},
+			RequestID: "prop-stale",
+		})
+		return err
+	}
+
+	t.Run("finished run discards its directory", func(t *testing.T) {
+		root, fm := newForemanRepo(t)
+		repo, err := gitstore.Discover(ctx, root)
+		if err != nil {
+			t.Fatalf("discover: %v", err)
+		}
+		run := startFeatureRun(t, fm, "req-stale-1", "F-new-seed")
+		runDir := repo.RunDir(run.RunID)
+		if err := os.MkdirAll(runDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		testutil.WriteFile(t, runDir, "draft.md", "draft content\n")
+		// Cancelling a run with no pending publication discards its
+		// directory right away.
+		if _, err := fm.CancelRun(ctx, v1.CancelRunInput{
+			RunID: run.RunID, RequestID: "cancel-stale",
+		}); err != nil {
+			t.Fatalf("cancel: %v", err)
+		}
+		if _, err := os.Stat(runDir); !os.IsNotExist(err) {
+			t.Fatalf("run directory survived the cancel: %v", err)
+		}
+
+		err = proposeFromRunDir(t, fm, run.RunID, root)
+		if errorCode(t, err) != v1.CodeInvalidRequest {
+			t.Fatalf("expected INVALID_REQUEST, got %v", err)
+		}
+		for _, want := range []string{run.RunID, "discarded after the run finished",
+			"absolute content_path", "inline"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error must mention %q: %v", want, err)
+			}
+		}
+	})
+
+	t.Run("active run without a directory", func(t *testing.T) {
+		root, fm := newForemanRepo(t)
+		run := startFeatureRun(t, fm, "req-stale-2", "F-new-seed")
+		err := proposeFromRunDir(t, fm, run.RunID, root)
+		if errorCode(t, err) != v1.CodeInvalidRequest {
+			t.Fatalf("expected INVALID_REQUEST, got %v", err)
+		}
+		for _, want := range []string{run.RunID, "does not exist", "absolute content_path"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error must mention %q: %v", want, err)
+			}
+		}
+	})
+
+	t.Run("run directory exists, file missing", func(t *testing.T) {
+		root, fm := newForemanRepo(t)
+		repo, err := gitstore.Discover(ctx, root)
+		if err != nil {
+			t.Fatalf("discover: %v", err)
+		}
+		run := startFeatureRun(t, fm, "req-stale-3", "F-new-seed")
+		if err := os.MkdirAll(repo.RunDir(run.RunID), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		err = proposeFromRunDir(t, fm, run.RunID, root)
+		if errorCode(t, err) != v1.CodeInvalidRequest {
+			t.Fatalf("expected INVALID_REQUEST, got %v", err)
+		}
+		if !strings.Contains(err.Error(), "read content_path") {
+			t.Errorf("a missing file under an existing run directory keeps the raw error: %v", err)
+		}
+	})
+}

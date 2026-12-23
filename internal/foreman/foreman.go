@@ -642,6 +642,9 @@ func (f *Foreman) FindRuns(ctx context.Context, in v1.FindRunsInput) (v1.FindRun
 		switch v1.RunStatus(in.Status) {
 		case v1.RunActive, v1.RunPaused, v1.RunCompleted, v1.RunCancelled:
 			statuses = []string{string(in.Status)}
+		case "any":
+			// "any" disables the status filter: every run is listed.
+			statuses = nil
 		default:
 			return v1.FindRunsOutput{}, v1.NewError(v1.CodeInvalidRequest, "unknown run status %q", in.Status)
 		}

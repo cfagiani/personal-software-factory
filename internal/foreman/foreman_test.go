@@ -827,3 +827,31 @@ func TestCancelRunReleasesClaims(t *testing.T) {
 		t.Fatal("a fresh run did not start after the cancel")
 	}
 }
+
+func TestFindRunsAnyStatus(t *testing.T) {
+	_, fm := newForemanRepo(t)
+	ctx := context.Background()
+	run := startFeatureRun(t, fm, "req-any", "F-new-seed")
+	if _, err := fm.CancelRun(ctx, v1.CancelRunInput{RunID: run.RunID, RequestID: "cancel-any"}); err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+
+	// The default filter covers active and paused runs only: the cancelled
+	// run does not appear.
+	active, err := fm.FindRuns(ctx, v1.FindRunsInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(active.Runs) != 0 {
+		t.Errorf("cancelled run listed by the default filter: %+v", active.Runs)
+	}
+
+	// "any" disables the status filter.
+	all, err := fm.FindRuns(ctx, v1.FindRunsInput{Status: v1.RunStatus("any")})
+	if err != nil {
+		t.Fatalf("find runs any: %v", err)
+	}
+	if len(all.Runs) != 1 || all.Runs[0].RunID != run.RunID {
+		t.Errorf("status any did not list the cancelled run: %+v", all.Runs)
+	}
+}

@@ -17,7 +17,10 @@ One server instance is registered once per host and serves every
 repository: **every factory tool call must carry the `repo` argument — an
 absolute path to the worktree you are working in, or any directory inside
 it**. Never a relative path, and never the directory the host or the server
-happens to start in. Linked worktrees share the run database through the
+happens to start in. This holds especially in plugin mode, where the
+server process is launched by the host and its working directory says
+nothing about the target repository — the `repo` argument is the only
+thing that locates it. Linked worktrees share the run database through the
 Git common directory, so a run started in one worktree is visible from
 every worktree of the repository.
 
@@ -195,6 +198,16 @@ Steps: `define` → `plan` → `implement` → `verify` → `close`.
   delivery record and the feature's status update in one change set, and
   submit with that operation. Stale evidence is refused: a newer accepted
   spec blocks the closeout.
+
+### Retrofitted catalogs
+
+The step instructions assume the agent is about to write new code. For a
+catalog bootstrapped onto an existing codebase, where the feature is
+already implemented: `implement` checkpoints the current canonical HEAD
+(the implementation predates the run — there is nothing new to branch),
+and `verify` runs the criterion tests at a clean commit and records the
+existing evidence. The delivery record then attests what was verified,
+not what was written in this run.
 
 ### Specifying a draft feature mid-run
 

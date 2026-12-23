@@ -302,8 +302,8 @@ func TestMCPToolSurface(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list tools: %v", err)
 	}
-	if len(tools.Tools) != 20 {
-		t.Errorf("expected 20 tools, got %d: %v", len(tools.Tools), toolNames(tools))
+	if len(tools.Tools) != 21 {
+		t.Errorf("expected 21 tools, got %d: %v", len(tools.Tools), toolNames(tools))
 	}
 	for _, tool := range tools.Tools {
 		schema, _ := tool.InputSchema.(map[string]any)

@@ -268,6 +268,16 @@ func (tx *Tx) RunFeatures(runID string) ([]RunFeature, error) {
 	return out, rows.Err()
 }
 
+// UpdateRunFeaturePin moves a run's pin for one feature forward to a new
+// canonical revision. The update is guarded to only move forward: an older
+// publication never walks a pin back.
+func (tx *Tx) UpdateRunFeaturePin(runID, featureID string, revision int) error {
+	_, err := tx.tx.Exec(`UPDATE run_feature SET spec_revision = ?
+		WHERE run_id = ? AND feature_id = ? AND spec_revision < ?`,
+		revision, runID, featureID, revision)
+	return err
+}
+
 // UpdateRunProgress records a status and step change.
 func (tx *Tx) UpdateRunProgress(runID, status, currentStep string, completedAt string) error {
 	_, err := tx.tx.Exec(`UPDATE run SET status = ?, current_step = ?, updated_at = ?,

@@ -147,12 +147,12 @@ type CheckpointState struct {
 
 // PendingWrite is one outstanding publication ledger entry.
 type PendingWrite struct {
-	OperationID    string   `json:"operation_id"`
-	RunID          string   `json:"run_id,omitempty"`
-	ProjectID      string   `json:"project_id"`
-	Kind           string   `json:"kind"`
-	ProposalRef    string   `json:"proposal_ref"`
-	Paths          []string `json:"paths"`
+	OperationID string   `json:"operation_id"`
+	RunID       string   `json:"run_id,omitempty"`
+	ProjectID   string   `json:"project_id"`
+	Kind        string   `json:"kind"`
+	ProposalRef string   `json:"proposal_ref"`
+	Paths       []string `json:"paths"`
 	// ChangeDigest is the digest confirm_publication must carry for this
 	// change set; the ledger records it so a lost response never forces a
 	// client-side recomputation.
@@ -319,6 +319,27 @@ type AckWriteOutput struct {
 	Reconciled      bool   `json:"reconciled"`
 	CanonicalCommit string `json:"canonical_commit,omitempty"`
 	RequestReused   bool   `json:"request_reused,omitempty"`
+}
+
+// CancelRunInput cancels one active or paused run. It is the escape hatch
+// for an unrecoverable run: the feature claims are released immediately
+// instead of waiting out the claim lease.
+type CancelRunInput struct {
+	RepoSelector
+	RunID string `json:"run_id"`
+	// Reason optionally records why the run is cancelled.
+	Reason    string `json:"reason,omitempty"`
+	RequestID string `json:"request_id"`
+}
+
+// CancelRunOutput reports the cancellation result.
+type CancelRunOutput struct {
+	RunID  string `json:"run_id"`
+	Status string `json:"status"`
+	// ClaimsReleased is true when the run held feature claims that this
+	// call released.
+	ClaimsReleased bool `json:"claims_released"`
+	RequestReused  bool `json:"request_reused,omitempty"`
 }
 
 // ClaimFeaturesInput collects the feature claims of a run onto the affected

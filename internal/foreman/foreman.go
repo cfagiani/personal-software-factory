@@ -888,6 +888,24 @@ func (f *Foreman) AckWrite(ctx context.Context, in v1.AckWriteInput) (v1.AckWrit
 		}
 	}
 
+	// Re-pin preparation: a run-linked acknowledgment can carry a new spec
+	// revision of one of the run's own features (most commonly the fully-
+	// specified revision its own define step published). The canonical
+	// snapshot is loaded before the transaction so no Git or catalog read
+	// holds the database open; the pin updates run inside it. A failed
+	// snapshot load skips the re-pin without failing the acknowledgment.
+	var snapshot *catalog.CatalogSnapshot
+	if cfg != nil && confirmCommit != "" {
+		if pre, perr := f.readPendingWrite(ctx, in.OperationID); perr == nil &&
+			pre.RunID != "" && pre.Status != "acknowledged" {
+			if snap, lerr := f.cat.Load(ctx, v1.ViewCanonical); lerr == nil {
+				snapshot = snap
+			} else {
+				f.log("re-pin skipped: catalog load failed", lerr.Error())
+			}
+		}
+	}
+
 	hash := payloadHash(in)
 	var out v1.AckWriteOutput
 	proposalRef := ""
@@ -919,6 +937,17 @@ func (f *Foreman) AckWrite(ctx context.Context, in v1.AckWriteInput) (v1.AckWrit
 		if err := tx.AckPendingWrite(write.ID); err != nil {
 			return err
 		}
+		if write.RunID != "" && snapshot != nil {
+			if rerr := repinRunFeatures(tx, snapshot, write); rerr != nil {
+				return rerr
+			}
+			// The manifest follows the canonical content in the same pass, so
+			// later refreshes never report the acknowledged publication as
+			// drift.
+			if _, rerr := f.refreshManifest(tx, write.RunID, snapshot); rerr != nil {
+				return rerr
+			}
+		}
 		proposalRef = write.ProposalRef
 		runID = write.RunID
 		result := v1.AckWriteOutput{
@@ -944,6 +973,120 @@ func (f *Foreman) AckWrite(ctx context.Context, in v1.AckWriteInput) (v1.AckWrit
 	if runID != "" {
 		f.cleanupRunDirIfIdle(runID)
 	}
+	return out, nil
+}
+
+// repinRunFeatures advances a run's feature pins to the canonical revisions
+// its own acknowledged publication just delivered. Only pins the run itself
+// holds move, only for feature files that were part of the acknowledged
+// change set, and only forward: a run never re-pins because of another
+// publication, and the pin update is guarded forward-only in the store.
+func repinRunFeatures(tx *runstore.Tx, snapshot *catalog.CatalogSnapshot,
+	write *runstore.PendingWrite) error {
+	var paths []string
+	if err := json.Unmarshal([]byte(write.Paths), &paths); err != nil {
+		return nil // the ledger carries no parsable paths; nothing to re-pin
+	}
+	feats, err := tx.RunFeatures(write.RunID)
+	if err != nil {
+		return err
+	}
+	pins := make(map[string]int, len(feats))
+	for _, ft := range feats {
+		pins[ft.FeatureID] = ft.SpecRevision
+	}
+	for _, p := range paths {
+		id, ok := featureIDFromFeaturePath(p)
+		if !ok {
+			continue
+		}
+		pin, claimed := pins[id]
+		if !claimed {
+			continue
+		}
+		rec := snapshot.FeatureByID(id)
+		if rec == nil || rec.SpecRevision <= pin {
+			continue
+		}
+		if err := tx.UpdateRunFeaturePin(write.RunID, id, rec.SpecRevision); err != nil {
+			return err
+		}
+		if err := tx.LogEvent(write.RunID, "repin",
+			fmt.Sprintf("%s: %d -> %d", id, pin, rec.SpecRevision)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// featureIDFromFeaturePath extracts the feature ID of a canonical feature
+// file path (factory/features/<id>.md).
+func featureIDFromFeaturePath(path string) (string, bool) {
+	const prefix = "factory/features/"
+	if !strings.HasPrefix(path, prefix) || !strings.HasSuffix(path, ".md") {
+		return "", false
+	}
+	id := strings.TrimSuffix(strings.TrimPrefix(path, prefix), ".md")
+	if id == "" || strings.Contains(id, "/") {
+		return "", false
+	}
+	return id, true
+}
+
+// CancelRun cancels one active or paused run: the live attempt ends, every
+// feature claim is released immediately and the run directory is cleaned up
+// once no publication of the run is pending anymore. This is the escape
+// hatch for an unrecoverable run — it never waits out the 15-minute claim
+// lease. Cancelling a completed or cancelled run is refused; a repeated
+// request replays from the receipt. The run is loaded without its workflow
+// definition on purpose: cancelling must work even when the pinned
+// definition no longer loads.
+func (f *Foreman) CancelRun(ctx context.Context, in v1.CancelRunInput) (v1.CancelRunOutput, error) {
+	runID := strings.TrimSpace(in.RunID)
+	if runID == "" || strings.TrimSpace(in.RequestID) == "" {
+		return v1.CancelRunOutput{}, v1.NewError(v1.CodeInvalidRequest, "run_id and request_id are required")
+	}
+	hash := payloadHash(in)
+	var out v1.CancelRunOutput
+	err := mutate(f, ctx, in.RequestID, hash, &out, func(tx *runstore.Tx) error {
+		run, gerr := tx.GetRun(runID)
+		if gerr != nil {
+			if errors.Is(gerr, runstore.ErrNotFound) {
+				return v1.NewError(v1.CodeNotFound, "run %s does not exist", runID)
+			}
+			return gerr
+		}
+		switch v1.RunStatus(run.Status) {
+		case v1.RunCompleted, v1.RunCancelled:
+			return v1.NewError(v1.CodeInvalidRequest, "run %s is %s", run.ID, run.Status)
+		}
+		if _, aerr := tx.EndLiveAttempts(run.ID, run.CurrentStep); aerr != nil {
+			return aerr
+		}
+		claims, cerr := tx.ClaimsForRun(run.ID)
+		if cerr != nil {
+			return cerr
+		}
+		if err := tx.ReleaseClaims(run.ID); err != nil {
+			return err
+		}
+		if err := tx.UpdateRunProgress(run.ID, string(v1.RunCancelled), run.CurrentStep, v1.NowUTC()); err != nil {
+			return err
+		}
+		payload, _ := json.Marshal(map[string]any{"reason": strings.TrimSpace(in.Reason)})
+		if err := tx.LogEvent(run.ID, "run_cancelled", string(payload)); err != nil {
+			return err
+		}
+		result := v1.CancelRunOutput{
+			RunID: run.ID, Status: string(v1.RunCancelled),
+			ClaimsReleased: len(claims) > 0,
+		}
+		return storeResult(tx, in.RequestID, run.ID, hash, &out, result)
+	})
+	if err != nil {
+		return v1.CancelRunOutput{}, err
+	}
+	f.cleanupRunDirIfIdle(runID)
 	return out, nil
 }
 
@@ -1033,6 +1176,8 @@ func markReused(out any) {
 	case *v1.ProposeChangeOutput:
 		o.RequestReused = true
 	case *v1.ConfirmPublicationOutput:
+		o.RequestReused = true
+	case *v1.CancelRunOutput:
 		o.RequestReused = true
 	case *v1.AnalyzeImpactOutput:
 		o.RequestReused = true

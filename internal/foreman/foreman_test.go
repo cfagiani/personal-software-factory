@@ -766,3 +766,64 @@ func TestFindRunsFilters(t *testing.T) {
 		t.Error("expected error for unknown status")
 	}
 }
+
+func TestCancelRunReleasesClaims(t *testing.T) {
+	_, fm := newForemanRepo(t)
+	ctx := context.Background()
+	run := startFeatureRun(t, fm, "req-cancel-1", "F-new-seed")
+
+	out, err := fm.CancelRun(ctx, v1.CancelRunInput{
+		RunID: run.RunID, Reason: "unrecoverable", RequestID: "cancel-1",
+	})
+	if err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	if out.Status != string(v1.RunCancelled) || !out.ClaimsReleased {
+		t.Errorf("cancel result wrong: %+v", out)
+	}
+
+	// A repeated request replays from the receipt.
+	replay, err := fm.CancelRun(ctx, v1.CancelRunInput{
+		RunID: run.RunID, Reason: "unrecoverable", RequestID: "cancel-1",
+	})
+	if err != nil {
+		t.Fatalf("cancel replay: %v", err)
+	}
+	if !replay.RequestReused || replay.RunID != run.RunID {
+		t.Errorf("cancel replay not reused: %+v", replay)
+	}
+
+	// A second cancel with a new request id is a clean error.
+	if _, err := fm.CancelRun(ctx, v1.CancelRunInput{RunID: run.RunID, RequestID: "cancel-2"}); errorCode(t, err) != v1.CodeInvalidRequest {
+		t.Errorf("second cancel: expected INVALID_REQUEST, got %v", err)
+	}
+
+	// The run reads as cancelled and still lists under the status filter.
+	view, err := fm.GetRun(ctx, v1.GetRunInput{RunID: run.RunID})
+	if err != nil {
+		t.Fatalf("get run: %v", err)
+	}
+	if view.Status != v1.RunCancelled {
+		t.Errorf("run status = %q, want cancelled", view.Status)
+	}
+	cancelled, err := fm.FindRuns(ctx, v1.FindRunsInput{Status: v1.RunCancelled})
+	if err != nil {
+		t.Fatalf("find runs: %v", err)
+	}
+	if len(cancelled.Runs) != 1 || cancelled.Runs[0].RunID != run.RunID {
+		t.Errorf("cancelled run does not list: %+v", cancelled.Runs)
+	}
+
+	// Mutating a cancelled run fails.
+	if _, err := fm.ClaimStep(ctx, v1.ClaimStepInput{
+		RunID: run.RunID, StepID: "define", RequestID: "claim-after-cancel",
+	}); errorCode(t, err) != v1.CodeInvalidRequest {
+		t.Errorf("claim after cancel: expected INVALID_REQUEST, got %v", err)
+	}
+
+	// The feature is claimable again without waiting out the claim lease.
+	fresh := startFeatureRun(t, fm, "req-cancel-3", "F-new-seed")
+	if fresh.RunID == run.RunID {
+		t.Fatal("a fresh run did not start after the cancel")
+	}
+}

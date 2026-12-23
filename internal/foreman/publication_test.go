@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -651,6 +652,215 @@ func TestConfirmMismatchNamesDifferingRecords(t *testing.T) {
 	if differing[0]["actual"] != strings.Repeat("b", 64) {
 		t.Errorf("differing record actual = %v", differing[0]["actual"])
 	}
+}
+
+// featureDoc renders a fully-specified feature document for staging tests.
+func featureDoc(id, title, status string, specRev, implRev int, body string) string {
+	doc := "---\nschema_version: 1\nid: " + id + "\ntitle: " + title +
+		"\nstatus: " + status + "\nspec_revision: " + strconv.Itoa(specRev) + "\n"
+	if implRev > 0 {
+		doc += "implemented_revision: " + strconv.Itoa(implRev) + "\n"
+	}
+	doc += "---\n\n" + body
+	return doc
+}
+
+// TestAckWriteRepinsOwnPublishedSpec: a run whose own publication advances
+// the canonical revision of one of its claimed features is re-pinned when
+// that publication is acknowledged, so the run stays closable.
+func TestAckWriteRepinsOwnPublishedSpec(t *testing.T) {
+	root, fm := newForemanRepo(t)
+	ctx := context.Background()
+	run := startFeatureRun(t, fm, "req-repin", "F-new-seed")
+	if run.PinnedRevisions["F-new-seed"] != 1 {
+		t.Fatalf("initial pin wrong: %+v", run.PinnedRevisions)
+	}
+
+	// The run's define step publishes the fully-specified spec at a bumped
+	// revision through a run-linked change set.
+	rel := filepath.Join(root, "factory", "features", "F-new-seed.md")
+	prop := mustPropose(t, fm, v1.ProposeChangeInput{
+		ChangeSetID: "cs-repin", OperationID: "op-repin", RunID: run.RunID,
+		ExpectedBaseSHA: testutil.HeadSHA(t, root),
+		Records: []v1.RecordChange{{
+			Path: "factory/features/F-new-seed.md",
+			Content: featureDoc("F-new-seed", "Export usage dashboard",
+				"fully-specified", 2, 0,
+				"## Outcome\nWorkspace owners see export usage trends.\n\n"+
+					"## Acceptance criteria\n\n- AC-1: the dashboard shows export counts.\n"),
+			ExpectedDigest: digestOfFile(t, rel),
+		}},
+		RequestID: "prop-repin",
+	})
+	if _, err := fm.ConfirmPublication(ctx, v1.ConfirmPublicationInput{
+		OperationID: "op-repin", ChangeDigest: prop.ChangeDigest, RequestID: "conf-repin",
+	}); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	ack, err := fm.AckWrite(ctx, v1.AckWriteInput{OperationID: "op-repin", RequestID: "ack-repin"})
+	if err != nil {
+		t.Fatalf("ack: %v", err)
+	}
+	if ack.Status != "acknowledged" {
+		t.Fatalf("ack result: %+v", ack)
+	}
+	view, err := fm.GetRun(ctx, v1.GetRunInput{RunID: run.RunID})
+	if err != nil {
+		t.Fatalf("get run: %v", err)
+	}
+	if view.PinnedRevisions["F-new-seed"] != 2 {
+		t.Errorf("pin after ack = %d, want 2", view.PinnedRevisions["F-new-seed"])
+	}
+}
+
+// TestAckWriteRepinNegativeCases: the re-pin fires only for the run whose own
+// publication delivered the new revision, only for feature files of features
+// the run claims, and only forward.
+func TestAckWriteRepinNegativeCases(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("write has no run", func(t *testing.T) {
+		root, fm := newForemanRepo(t)
+		run := startFeatureRun(t, fm, "req-nr", "F-new-seed")
+		rel := filepath.Join(root, "factory", "features", "F-new-seed.md")
+		prop := mustPropose(t, fm, v1.ProposeChangeInput{
+			ChangeSetID: "cs-nr", OperationID: "op-nr",
+			ExpectedBaseSHA: testutil.HeadSHA(t, root),
+			Records: []v1.RecordChange{{
+				Path: "factory/features/F-new-seed.md",
+				Content: featureDoc("F-new-seed", "Export usage dashboard",
+					"fully-specified", 2, 0, "## Outcome\nTrends.\n"),
+				ExpectedDigest: digestOfFile(t, rel),
+			}},
+			RequestID: "prop-nr",
+		})
+		if _, err := fm.ConfirmPublication(ctx, v1.ConfirmPublicationInput{
+			OperationID: "op-nr", ChangeDigest: prop.ChangeDigest, RequestID: "conf-nr",
+		}); err != nil {
+			t.Fatalf("confirm: %v", err)
+		}
+		if _, err := fm.AckWrite(ctx, v1.AckWriteInput{OperationID: "op-nr", RequestID: "ack-nr"}); err != nil {
+			t.Fatalf("ack: %v", err)
+		}
+		view, err := fm.GetRun(ctx, v1.GetRunInput{RunID: run.RunID})
+		if err != nil {
+			t.Fatalf("get run: %v", err)
+		}
+		if view.PinnedRevisions["F-new-seed"] != 1 {
+			t.Errorf("unlinked publication re-pinned the run: %d", view.PinnedRevisions["F-new-seed"])
+		}
+	})
+
+	t.Run("write touches no claimed feature", func(t *testing.T) {
+		root, fm := newForemanRepo(t)
+		run := startFeatureRun(t, fm, "req-nt", "F-new-seed")
+		prop := mustPropose(t, fm, v1.ProposeChangeInput{
+			ChangeSetID: "cs-nt", OperationID: "op-nt", RunID: run.RunID,
+			ExpectedBaseSHA: testutil.HeadSHA(t, root),
+			Records: []v1.RecordChange{{
+				Path: "factory/decisions/D-nt.md", Content: decisionDoc("D-nt", "NT"),
+			}},
+			RequestID: "prop-nt",
+		})
+		if _, err := fm.ConfirmPublication(ctx, v1.ConfirmPublicationInput{
+			OperationID: "op-nt", ChangeDigest: prop.ChangeDigest, RequestID: "conf-nt",
+		}); err != nil {
+			t.Fatalf("confirm: %v", err)
+		}
+		if _, err := fm.AckWrite(ctx, v1.AckWriteInput{OperationID: "op-nt", RequestID: "ack-nt"}); err != nil {
+			t.Fatalf("ack: %v", err)
+		}
+		view, err := fm.GetRun(ctx, v1.GetRunInput{RunID: run.RunID})
+		if err != nil {
+			t.Fatalf("get run: %v", err)
+		}
+		if view.PinnedRevisions["F-new-seed"] != 1 {
+			t.Errorf("decision publication moved the feature pin: %d", view.PinnedRevisions["F-new-seed"])
+		}
+	})
+
+	t.Run("canonical revision equals pin", func(t *testing.T) {
+		root, fm := newForemanRepo(t)
+		run := startFeatureRun(t, fm, "req-nc", "F-job-queue")
+		if run.PinnedRevisions["F-job-queue"] != 2 {
+			t.Fatalf("initial pin wrong: %+v", run.PinnedRevisions)
+		}
+		// A body-only edit keeps the pinned revision: the pin must not move.
+		rel := filepath.Join(root, "factory", "features", "F-job-queue.md")
+		data, err := os.ReadFile(rel)
+		if err != nil {
+			t.Fatalf("read fixture: %v", err)
+		}
+		edited := strings.Replace(string(data),
+			"Export and import jobs are queued durably and retried on failure.",
+			"Export and import jobs are queued durably, retried on failure and reported.", 1)
+		prop := mustPropose(t, fm, v1.ProposeChangeInput{
+			ChangeSetID: "cs-nc", OperationID: "op-nc", RunID: run.RunID,
+			ExpectedBaseSHA: testutil.HeadSHA(t, root),
+			Records: []v1.RecordChange{{
+				Path: "factory/features/F-job-queue.md", Content: edited,
+				ExpectedDigest: digestOfFile(t, rel),
+			}},
+			RequestID: "prop-nc",
+		})
+		if _, err := fm.ConfirmPublication(ctx, v1.ConfirmPublicationInput{
+			OperationID: "op-nc", ChangeDigest: prop.ChangeDigest, RequestID: "conf-nc",
+		}); err != nil {
+			t.Fatalf("confirm: %v", err)
+		}
+		if _, err := fm.AckWrite(ctx, v1.AckWriteInput{OperationID: "op-nc", RequestID: "ack-nc"}); err != nil {
+			t.Fatalf("ack: %v", err)
+		}
+		view, err := fm.GetRun(ctx, v1.GetRunInput{RunID: run.RunID})
+		if err != nil {
+			t.Fatalf("get run: %v", err)
+		}
+		if view.PinnedRevisions["F-job-queue"] != 2 {
+			t.Errorf("pin moved without a revision bump: %d", view.PinnedRevisions["F-job-queue"])
+		}
+	})
+
+	t.Run("another run's publication advanced the feature", func(t *testing.T) {
+		root, fm := newForemanRepo(t)
+		runA := startFeatureRun(t, fm, "req-ra", "F-new-seed")
+		runB := startFeatureRun(t, fm, "req-rb", "F-export-cancel")
+		rel := filepath.Join(root, "factory", "features", "F-new-seed.md")
+		// Run B publishes a revision of a feature it does not claim; run A,
+		// which claims it, must not be re-pinned by someone else's write.
+		prop := mustPropose(t, fm, v1.ProposeChangeInput{
+			ChangeSetID: "cs-ar", OperationID: "op-ar", RunID: runB.RunID,
+			ExpectedBaseSHA: testutil.HeadSHA(t, root),
+			Records: []v1.RecordChange{{
+				Path: "factory/features/F-new-seed.md",
+				Content: featureDoc("F-new-seed", "Export usage dashboard",
+					"fully-specified", 2, 0, "## Outcome\nTrends.\n"),
+				ExpectedDigest: digestOfFile(t, rel),
+			}},
+			RequestID: "prop-ar",
+		})
+		if _, err := fm.ConfirmPublication(ctx, v1.ConfirmPublicationInput{
+			OperationID: "op-ar", ChangeDigest: prop.ChangeDigest, RequestID: "conf-ar",
+		}); err != nil {
+			t.Fatalf("confirm: %v", err)
+		}
+		if _, err := fm.AckWrite(ctx, v1.AckWriteInput{OperationID: "op-ar", RequestID: "ack-ar"}); err != nil {
+			t.Fatalf("ack: %v", err)
+		}
+		viewA, err := fm.GetRun(ctx, v1.GetRunInput{RunID: runA.RunID})
+		if err != nil {
+			t.Fatalf("get run A: %v", err)
+		}
+		if viewA.PinnedRevisions["F-new-seed"] != 1 {
+			t.Errorf("run A re-pinned by run B's publication: %d", viewA.PinnedRevisions["F-new-seed"])
+		}
+		viewB, err := fm.GetRun(ctx, v1.GetRunInput{RunID: runB.RunID})
+		if err != nil {
+			t.Fatalf("get run B: %v", err)
+		}
+		if viewB.PinnedRevisions["F-export-cancel"] != runB.PinnedRevisions["F-export-cancel"] {
+			t.Errorf("run B pin moved without a claimed feature path: %+v", viewB.PinnedRevisions)
+		}
+	})
 }
 
 // digestOfFile returns the sha256 digest of a file on disk.

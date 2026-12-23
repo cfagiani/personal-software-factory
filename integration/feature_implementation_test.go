@@ -357,3 +357,317 @@ func TestFeatureImplementationLine(t *testing.T) {
 		t.Error("F-alpha reappeared on the unimplemented list")
 	}
 }
+
+// TestRunRepinsOwnPublishedSpec: a run started against a draft seed publishes
+// its own fully-specified spec at a bumped revision during define. The
+// acknowledgment of that run-linked publication re-pins the run, so it
+// proceeds through plan, implement, verify and close without STALE_SPEC —
+// without the re-pin the close would find canonical 2 against pin 1.
+func TestRunRepinsOwnPublishedSpec(t *testing.T) {
+	root := newProjectRepo(t)
+	writeBaseline(t, root, baselineOpts{})
+	bin := testutil.BuildFactoryMCP(t)
+	server := startRawServer(t, bin, root)
+
+	run := callTyped[v1.StartRunOutput](t, server, "start_run", map[string]any{
+		"workflow_key": "feature-implementation",
+		"feature_ids":  []string{"F-alpha"},
+		"request_id":   "req-repin",
+	})
+	if run.PinnedRevisions["F-alpha"] != 1 {
+		t.Fatalf("initial pin wrong: %+v", run.PinnedRevisions)
+	}
+
+	// Define: the run publishes the fully-specified spec at a bumped
+	// revision through a run-linked change set.
+	alphaRel := filepath.Join("factory", "features", "F-alpha.md")
+	specified := `---
+schema_version: 1
+id: F-alpha
+title: Alpha notes
+status: fully-specified
+spec_revision: 2
+---
+
+## Outcome
+
+F-alpha delivers its outcome to workspace owners.
+
+## Acceptance criteria
+
+- AC-1: F-alpha behaves as specified.
+- AC-2: F-alpha rejects invalid input.
+`
+	prop := callTyped[v1.ProposeChangeOutput](t, server, "propose_change", map[string]any{
+		"change_set_id":     "cs-repin-define",
+		"operation_id":      "op-repin-define",
+		"run_id":            run.RunID,
+		"expected_base_sha": testutil.HeadSHA(t, root),
+		"records": []map[string]any{{
+			"path":            alphaRel,
+			"content":         specified,
+			"expected_digest": fileDigest(t, filepath.Join(root, alphaRel)),
+		}},
+		"request_id": "prop-repin-define",
+	})
+	conf := callTyped[v1.ConfirmPublicationOutput](t, server, "confirm_publication", map[string]any{
+		"operation_id":  "op-repin-define",
+		"change_digest": prop.ChangeDigest,
+		"request_id":    "conf-repin-define",
+	})
+	if conf.Status != "published" {
+		t.Fatalf("define publication failed: %+v", conf)
+	}
+	ack := callTyped[v1.AckWriteOutput](t, server, "ack_write", map[string]any{
+		"operation_id": "op-repin-define", "request_id": "ack-repin-define",
+	})
+	if ack.Status != "acknowledged" {
+		t.Fatalf("define ack failed: %+v", ack)
+	}
+
+	// The acknowledgment of the run's own publication re-pinned it.
+	view := callTyped[v1.GetRunOutput](t, server, "get_run", map[string]any{"run_id": run.RunID})
+	if view.PinnedRevisions["F-alpha"] != 2 {
+		t.Fatalf("pin after ack = %d, want 2: %+v", view.PinnedRevisions["F-alpha"], view.PinnedRevisions)
+	}
+
+	// Define submits at the published revision and advances.
+	claim := callTyped[v1.ClaimStepOutput](t, server, "claim_step", map[string]any{
+		"run_id": run.RunID, "step_id": "define", "request_id": "claim-repin-define",
+	})
+	done := callTyped[v1.SubmitResultOutput](t, server, "submit_result", map[string]any{
+		"run_id": run.RunID, "step_id": "define", "generation": claim.Generation,
+		"outputs": map[string]any{
+			"feature_id": "F-alpha", "spec_revision": 2, "status": "fully-specified",
+		},
+		"request_id": "submit-repin-define",
+	})
+	if done.NextStep == nil || done.NextStep.StepID != "plan" {
+		t.Fatalf("define did not advance: %+v", done)
+	}
+
+	// Plan: pinned at the published revision, covering both criteria.
+	info := callTyped[v1.FactoryInfoOutput](t, server, "factory_info", map[string]any{})
+	runDir := filepath.Join(info.RunsDir, run.RunID)
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, runDir, "plan.md",
+		"# Alpha plan\n\n- AC-1 → internal/notes store test\n- AC-2 → internal/notes validation test\n")
+	claim = callTyped[v1.ClaimStepOutput](t, server, "claim_step", map[string]any{
+		"run_id": run.RunID, "step_id": "plan", "request_id": "claim-repin-plan",
+	})
+	callTyped[v1.SaveCheckpointOutput](t, server, "save_checkpoint", map[string]any{
+		"run_id": run.RunID, "generation": claim.Generation,
+		"branch": "feature/alpha", "next_action": "implement the plan",
+		"files":      []map[string]any{{"path": filepath.Join(runDir, "plan.md"), "kind": "plan"}},
+		"request_id": "cp-repin-plan",
+	})
+	done = callTyped[v1.SubmitResultOutput](t, server, "submit_result", map[string]any{
+		"run_id": run.RunID, "step_id": "plan", "generation": claim.Generation,
+		"outputs": map[string]any{
+			"plan_digest": "alpha-plan", "spec_revision": 2,
+			"canonical_commit": testutil.HeadSHA(t, root),
+		},
+		"request_id": "submit-repin-plan",
+	})
+	if done.NextStep == nil || done.NextStep.StepID != "implement" {
+		t.Fatalf("plan did not advance: %+v", done)
+	}
+
+	// Implement: real code on a feature branch branched from the current
+	// canonical head, then integrated by an ordinary fast-forward merge.
+	testutil.Git(t, root, "checkout", "-b", "feature/alpha")
+	testutil.WriteFile(t, root, "internal/notes/store.go", "package notes\n")
+	testutil.CommitAll(t, root, "alpha: note store")
+	shaA := testutil.HeadSHA(t, root)
+	testutil.Git(t, root, "checkout", "main")
+	testutil.Git(t, root, "merge", "--ff-only", "feature/alpha")
+
+	claim = callTyped[v1.ClaimStepOutput](t, server, "claim_step", map[string]any{
+		"run_id": run.RunID, "step_id": "implement", "request_id": "claim-repin-implement",
+	})
+	callTyped[v1.SaveCheckpointOutput](t, server, "save_checkpoint", map[string]any{
+		"run_id": run.RunID, "generation": claim.Generation,
+		"branch": "feature/alpha", "base_sha": testutil.HeadSHA(t, root),
+		"working_sha": shaA, "next_action": "verify the criteria",
+		"request_id": "cp-repin-implement",
+	})
+	done = callTyped[v1.SubmitResultOutput](t, server, "submit_result", map[string]any{
+		"run_id": run.RunID, "step_id": "implement", "generation": claim.Generation,
+		"outputs": map[string]any{
+			"working_sha": shaA, "test_summary": "both criterion tests pass",
+		},
+		"request_id": "submit-repin-implement",
+	})
+	if done.NextStep == nil || done.NextStep.StepID != "verify" {
+		t.Fatalf("implement did not advance: %+v", done)
+	}
+
+	// Verify: criterion evidence at the integrated commit.
+	claim = callTyped[v1.ClaimStepOutput](t, server, "claim_step", map[string]any{
+		"run_id": run.RunID, "step_id": "verify", "request_id": "claim-repin-verify",
+	})
+	done = callTyped[v1.SubmitResultOutput](t, server, "submit_result", map[string]any{
+		"run_id": run.RunID, "step_id": "verify", "generation": claim.Generation,
+		"outputs": map[string]any{
+			"verified_commit": shaA,
+			"criteria_results": []any{
+				map[string]any{"criterion_id": "AC-1", "outcome": "pass", "evidence": "go test ./internal/notes"},
+				map[string]any{"criterion_id": "AC-2", "outcome": "pass", "evidence": "go test ./internal/notes"},
+			},
+		},
+		"request_id": "submit-repin-verify",
+	})
+	if done.NextStep == nil || done.NextStep.StepID != "close" {
+		t.Fatalf("verify did not advance: %+v", done)
+	}
+
+	// Close: the delivery record and the implemented status publish together
+	// at the re-pinned revision.
+	implemented := strings.Replace(specified, "status: fully-specified", "status: implemented", 1)
+	implemented = strings.Replace(implemented, "spec_revision: 2\n",
+		"spec_revision: 2\nimplemented_revision: 2\n", 1)
+	delivery := fmt.Sprintf(`{
+  "schema_version": 1,
+  "change_id": "CH-201",
+  "features": [
+    {"feature_id": "F-alpha", "spec_revision": 2, "implemented_revision": 2}
+  ],
+  "verified_commit": %q,
+  "criteria": [
+    {"criterion_id": "AC-1", "outcome": "pass", "evidence": "go test ./internal/notes"},
+    {"criterion_id": "AC-2", "outcome": "pass", "evidence": "go test ./internal/notes"}
+  ],
+  "evidence": ["docs/reviews/CH-201.md"],
+  "published_at": %q
+}
+`, shaA, time.Now().UTC().Format(time.RFC3339))
+
+	prop = callTyped[v1.ProposeChangeOutput](t, server, "propose_change", map[string]any{
+		"change_set_id":     "cs-repin-close",
+		"operation_id":      "op-repin-close",
+		"expected_base_sha": testutil.HeadSHA(t, root),
+		"records": []map[string]any{
+			{
+				"path":            alphaRel,
+				"content":         implemented,
+				"expected_digest": fileDigest(t, filepath.Join(root, alphaRel)),
+			},
+			{
+				"path":    "factory/deliveries/CH-201.json",
+				"content": delivery,
+			},
+		},
+		"request_id": "prop-repin-close",
+	})
+	conf = callTyped[v1.ConfirmPublicationOutput](t, server, "confirm_publication", map[string]any{
+		"operation_id":  "op-repin-close",
+		"change_digest": prop.ChangeDigest,
+		"request_id":    "conf-repin-close",
+	})
+	if conf.Status != "published" {
+		t.Fatalf("closeout publication failed: %+v", conf)
+	}
+
+	claim = callTyped[v1.ClaimStepOutput](t, server, "claim_step", map[string]any{
+		"run_id": run.RunID, "step_id": "close", "request_id": "claim-repin-close",
+	})
+	done = callTyped[v1.SubmitResultOutput](t, server, "submit_result", map[string]any{
+		"run_id": run.RunID, "step_id": "close", "generation": claim.Generation,
+		"outputs": map[string]any{
+			"delivery_change_id":       "CH-201",
+			"implemented_revision":     2,
+			"publication_operation_id": "op-repin-close",
+		},
+		"request_id": "submit-repin-close",
+	})
+	if done.RunStatus != v1.RunCompleted {
+		t.Fatalf("closeout did not complete the run: %+v", done)
+	}
+
+	ack = callTyped[v1.AckWriteOutput](t, server, "ack_write", map[string]any{
+		"operation_id": "op-repin-close", "request_id": "ack-repin-close",
+	})
+	if ack.Status != "acknowledged" {
+		t.Fatalf("closeout ack failed: %+v", ack)
+	}
+	if _, err := os.Stat(runDir); !os.IsNotExist(err) {
+		t.Errorf("run directory survived the acknowledgment: %v", err)
+	}
+}
+
+// TestCancelRunReleasesClaims: cancelling an active run releases its feature
+// claim immediately, so a fresh run starts without waiting out the lease.
+// The cancelled run stays readable and searchable, refuses mutations and a
+// repeated request replays from the receipt.
+func TestCancelRunReleasesClaims(t *testing.T) {
+	root := newProjectRepo(t)
+	writeBaseline(t, root, baselineOpts{})
+	bin := testutil.BuildFactoryMCP(t)
+	server := startRawServer(t, bin, root)
+
+	run := callTyped[v1.StartRunOutput](t, server, "start_run", map[string]any{
+		"workflow_key": "feature-implementation",
+		"feature_ids":  []string{"F-alpha"},
+		"request_id":   "req-cancel-run",
+	})
+
+	cancelled := callTyped[v1.CancelRunOutput](t, server, "cancel_run", map[string]any{
+		"run_id": run.RunID, "reason": "unrecoverable", "request_id": "cancel-run-1",
+	})
+	if cancelled.Status != string(v1.RunCancelled) || !cancelled.ClaimsReleased {
+		t.Fatalf("cancel result wrong: %+v", cancelled)
+	}
+
+	// A fresh run claims the same feature without waiting out the lease.
+	fresh := callTyped[v1.StartRunOutput](t, server, "start_run", map[string]any{
+		"workflow_key": "feature-implementation",
+		"feature_ids":  []string{"F-alpha"},
+		"request_id":   "req-cancel-fresh",
+	})
+	if fresh.RunID == run.RunID {
+		t.Fatal("the fresh run did not start")
+	}
+
+	// The cancelled run reads as cancelled and lists under the filter.
+	view := callTyped[v1.GetRunOutput](t, server, "get_run", map[string]any{"run_id": run.RunID})
+	if view.Status != v1.RunCancelled {
+		t.Errorf("run status = %q, want cancelled", view.Status)
+	}
+	found := callTyped[v1.FindRunsOutput](t, server, "find_runs", map[string]any{
+		"status": "cancelled",
+	})
+	if len(found.Runs) != 1 || found.Runs[0].RunID != run.RunID {
+		t.Errorf("cancelled run does not list: %+v", found.Runs)
+	}
+
+	// Mutating a cancelled run fails.
+	failed := server.call(t, "claim_step", map[string]any{
+		"run_id": run.RunID, "step_id": "define", "request_id": "claim-cancelled",
+	})
+	if isError, _ := failed["isError"].(bool); !isError {
+		t.Fatalf("expected the mutation to fail: %+v", failed)
+	}
+	if code := errorCode(t, failed); code != string(v1.CodeInvalidRequest) {
+		t.Errorf("error code = %s, want INVALID_REQUEST", code)
+	}
+
+	// A repeated cancel replays from the receipt; a new request id is a
+	// clean error.
+	replay := callTyped[v1.CancelRunOutput](t, server, "cancel_run", map[string]any{
+		"run_id": run.RunID, "reason": "unrecoverable", "request_id": "cancel-run-1",
+	})
+	if !replay.RequestReused {
+		t.Errorf("cancel replay not reused: %+v", replay)
+	}
+	failed = server.call(t, "cancel_run", map[string]any{
+		"run_id": run.RunID, "request_id": "cancel-run-2",
+	})
+	if isError, _ := failed["isError"].(bool); !isError {
+		t.Fatalf("expected the second cancel to fail: %+v", failed)
+	}
+	if code := errorCode(t, failed); code != string(v1.CodeInvalidRequest) {
+		t.Errorf("error code = %s, want INVALID_REQUEST", code)
+	}
+}

@@ -196,6 +196,32 @@ Steps: `define` → `plan` → `implement` → `verify` → `close`.
   submit with that operation. Stale evidence is refused: a newer accepted
   spec blocks the closeout.
 
+### Specifying a draft feature mid-run
+
+`define` should publish the fully-specified spec **at the pinned
+revision** whenever possible: the direct-edit contract permits a
+substantive body edit when the status changes (draft → fully-specified),
+and publishing at the pinned revision keeps any in-flight run closable.
+Reserve `spec_revision` bumps for `feature-revision` runs.
+
+If the run's own publication nevertheless advances the canonical revision
+of a feature it claims — for example a fully-specified spec published at
+a bumped revision — the run is **re-pinned when that publication is
+acknowledged** (`ack_write`): the acknowledgment moves the run's pin
+forward to the canonical revision, so the run stays closable. A run never
+re-pins because of another publication, and a pin never moves backward.
+
+### Unrecoverable runs: `cancel_run`
+
+`cancel_run(run_id, reason?, request_id)` is the escape hatch for an
+unrecoverable run: it ends the live attempt, releases the run's feature
+claims immediately — so a fresh run for the same feature starts without
+waiting out the 15-minute claim lease — and cleans the run directory once
+no publication of the run is pending. Only `active` and `paused` runs can
+be cancelled; `completed`/`cancelled` runs are refused, and a repeated
+request replays from the receipt. Prefer cancelling over abandoning a run
+in a dangling state.
+
 ## Feature revision (feature-revision@1)
 
 Steps: `select-baseline` → `revise-root-spec` → `impact-search` →

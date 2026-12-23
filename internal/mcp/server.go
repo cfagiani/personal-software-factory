@@ -33,26 +33,27 @@ const (
 // Tool names exposed on the transport. Host adapters map these to their own
 // discovery files; the contracts themselves are transport-independent.
 const (
-	ToolFactoryInfo        = "factory_info"
-	ToolConfigureProject   = "configure_project"
-	ToolListFeatures       = "list_features"
-	ToolGetRecord          = "get_record"
-	ToolSearchMemory       = "search_memory"
-	ToolGetContext         = "get_context"
-	ToolStartRun           = "start_run"
-	ToolFindRuns           = "find_runs"
-	ToolGetRun             = "get_run"
-	ToolClaimStep          = "claim_step"
-	ToolClaimFeatures      = "claim_features"
-	ToolSaveCheckpoint     = "save_checkpoint"
-	ToolSubmitResult       = "submit_result"
-	ToolResolveBlocker     = "resolve_blocker"
-	ToolListPendingWrites  = "list_pending_writes"
-	ToolAckWrite           = "ack_write"
-	ToolAnalyzeImpact      = "analyze_impact"
-	ToolRecordDisposition  = "record_impact_disposition"
-	ToolProposeChange      = "propose_change"
-	ToolConfirmPublication = "confirm_publication"
+	ToolFactoryInfo          = "factory_info"
+	ToolConfigureProject     = "configure_project"
+	ToolListFeatures         = "list_features"
+	ToolGetRecord            = "get_record"
+	ToolSearchMemory         = "search_memory"
+	ToolGetContext           = "get_context"
+	ToolStartRun             = "start_run"
+	ToolFindRuns             = "find_runs"
+	ToolGetRun               = "get_run"
+	ToolClaimStep            = "claim_step"
+	ToolClaimFeatures        = "claim_features"
+	ToolSaveCheckpoint       = "save_checkpoint"
+	ToolSubmitResult         = "submit_result"
+	ToolResolveBlocker       = "resolve_blocker"
+	ToolCancelRun            = "cancel_run"
+	ToolListPendingWrites    = "list_pending_writes"
+	ToolAckWrite             = "ack_write"
+	ToolAnalyzeImpact        = "analyze_impact"
+	ToolRecordDisposition    = "record_impact_disposition"
+	ToolProposeChange        = "propose_change"
+	ToolConfirmPublication   = "confirm_publication"
 )
 
 // Services bundles the dependencies tool handlers dispatch into.
@@ -235,6 +236,10 @@ func registerRunTools(server *sdk.Server, svc *Services) {
 	bindRun(server, svc, ToolResolveBlocker, "Resolve one blocker; the run resumes when no open blocker remains.",
 		func(ctx context.Context, fm *foreman.Foreman, in v1.ResolveBlockerInput) (v1.ResolveBlockerOutput, error) {
 			return fm.ResolveBlocker(ctx, in)
+		})
+	bindRun(server, svc, ToolCancelRun, "Cancel one active or paused run: releases its feature claims immediately and cleans up its run directory. The escape hatch for an unrecoverable run; completed or cancelled runs are refused and a repeated request replays from the receipt.",
+		func(ctx context.Context, fm *foreman.Foreman, in v1.CancelRunInput) (v1.CancelRunOutput, error) {
+			return fm.CancelRun(ctx, in)
 		})
 	bindRun(server, svc, ToolListPendingWrites, "List outstanding publication ledger entries.",
 		func(ctx context.Context, fm *foreman.Foreman, in v1.ListPendingWritesInput) (v1.ListPendingWritesOutput, error) {

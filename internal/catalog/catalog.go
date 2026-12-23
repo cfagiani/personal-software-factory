@@ -204,7 +204,7 @@ func ParseFiles(files map[string][]byte, commit, ref string, view v1.View) *Cata
 			snap.Features = append(snap.Features, rec)
 			snap.featuresByID[rec.ID] = rec
 		case "delivery":
-			rec, perr := parseDelivery(path, data)
+			rec, perr := ParseDelivery(path, data)
 			if perr != nil {
 				snap.Errors = append(snap.Errors, DocumentError{Path: path, Message: perr.Error()})
 				continue
@@ -282,8 +282,10 @@ func KindForPath(path string) (string, bool) {
 	return "", false
 }
 
-// parseDelivery validates one factory/deliveries/<change-id>.json record.
-func parseDelivery(path string, data []byte) (*v1.DeliveryRecord, *v1.Error) {
+// ParseDelivery validates one factory/deliveries/<change-id>.json record.
+// It is exported for the proposal staging checks, which reject malformed
+// delivery records before they can reach canonical.
+func ParseDelivery(path string, data []byte) (*v1.DeliveryRecord, *v1.Error) {
 	var rec v1.DeliveryRecord
 	if err := json.Unmarshal(data, &rec); err != nil {
 		return nil, v1.NewError(v1.CodeCatalogError, "invalid delivery JSON in %s: %v", path, err).

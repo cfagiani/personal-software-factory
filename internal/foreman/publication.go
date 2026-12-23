@@ -163,6 +163,14 @@ func (f *Foreman) ProposeChange(ctx context.Context, in v1.ProposeChangeInput) (
 		return v1.ProposeChangeOutput{}, rerr
 	}
 
+	// Staged catalog records are parse-checked before any proposal artifact
+	// exists: a malformed delivery or feature record on canonical would brick
+	// every later catalog load, so the door rejects it here. Rejections leave
+	// no proposal ref and no ledger entry behind.
+	if verr := f.validateStagedRecords(ctx, snapshot, records); verr != nil {
+		return v1.ProposeChangeOutput{}, verr
+	}
+
 	proposalSHA, digests, actions, err := f.pub.Prepare(ctx, changeSetID, opID, baseSHA, records)
 	if err != nil {
 		return v1.ProposeChangeOutput{}, err
@@ -822,6 +830,75 @@ func (f *Foreman) resolveRecordContent(runID string,
 		sources[rec.Path] = abs
 	}
 	return resolved, sources, nil
+}
+
+// validateStagedRecords applies parse-level catalog checks to the staged
+// records of a proposal before any proposal artifact is created. Every
+// staged catalog record must parse with its kind's catalog parser; delivery
+// records additionally must reference features that exist (in canonical or
+// staged in the same change set) and a verified commit that resolves in this
+// repository. A record that fails here would brick every later catalog load
+// once it reached canonical, so the proposal rejects it with the record path
+// and reason instead.
+func (f *Foreman) validateStagedRecords(ctx context.Context,
+	snapshot *catalog.CatalogSnapshot, records []v1.RecordChange) error {
+	// Pass one parses every staged record. Feature IDs staged in this change
+	// set count as existing, so one change set may add a feature and its
+	// delivery record together.
+	stagedFeatures := map[string]bool{}
+	for _, rec := range records {
+		kind, ok := catalog.KindForPath(rec.Path)
+		if !ok {
+			continue
+		}
+		switch kind {
+		case "feature":
+			feat, perr := catalog.ParseFeature(rec.Path, []byte(rec.Content))
+			if perr != nil {
+				return stageError(rec.Path, perr)
+			}
+			stagedFeatures[feat.ID] = true
+		case "delivery":
+			// Checked in pass two: it needs the staged feature set.
+		default:
+			if _, perr := catalog.ParseArtifact(rec.Path, kind, []byte(rec.Content)); perr != nil {
+				return stageError(rec.Path, perr)
+			}
+		}
+	}
+	for _, rec := range records {
+		if kind, _ := catalog.KindForPath(rec.Path); kind != "delivery" {
+			continue
+		}
+		del, perr := catalog.ParseDelivery(rec.Path, []byte(rec.Content))
+		if perr != nil {
+			return stageError(rec.Path, perr)
+		}
+		for _, feat := range del.Features {
+			if snapshot.FeatureByID(feat.FeatureID) == nil && !stagedFeatures[feat.FeatureID] {
+				return v1.NewError(v1.CodeInvalidRequest,
+					"record %q: delivery references unknown feature %q", rec.Path, feat.FeatureID).
+					WithDetails(map[string]any{"path": rec.Path, "feature_id": feat.FeatureID})
+			}
+		}
+		if _, cerr := f.repo.ResolveCommit(ctx, del.VerifiedCommit); cerr != nil {
+			return v1.NewError(v1.CodeInvalidRequest,
+				"record %q: verified_commit %s does not resolve in this repository",
+				rec.Path, del.VerifiedCommit).
+				WithDetails(map[string]any{
+					"path": rec.Path, "verified_commit": del.VerifiedCommit,
+				})
+		}
+	}
+	return nil
+}
+
+// stageError rewrites a catalog parse failure as an invalid staged record:
+// the request is rejected, not the repository.
+func stageError(path string, perr *v1.Error) error {
+	return v1.NewError(v1.CodeInvalidRequest,
+		"staged record %q is not a valid catalog record: %s", path, perr.Message).
+		WithDetails(map[string]any{"path": path, "reason": perr.Message})
 }
 
 // differingRecords lists the record paths whose digests disagree between

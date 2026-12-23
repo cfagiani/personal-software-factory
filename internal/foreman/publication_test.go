@@ -14,6 +14,13 @@ import (
 	"github.com/cfagiani/personal-software-factory/internal/testutil"
 )
 
+// decisionDoc renders a minimal valid decision record for staging tests:
+// staged catalog records must parse with their kind's catalog parser.
+func decisionDoc(id, title string) string {
+	return "---\nschema_version: 1\nid: " + id + "\ntitle: " + title +
+		"\nlifecycle: accepted\nrevision: 1\n---\n\nBody.\n"
+}
+
 // errorCode extracts the factory error code of a failed call.
 func errorCode(t *testing.T, err error) v1.ErrorCode {
 	t.Helper()
@@ -43,10 +50,10 @@ func TestProposeChangeCreatesAndUpdates(t *testing.T) {
 		ChangeSetID: "cs-1", OperationID: "op-1", ExpectedBaseSHA: base,
 		Records: []v1.RecordChange{
 			{Path: "factory/features/F-import-retries.md",
-				Content:        "---\nschema_version: 1\nid: F-import-retries\nstatus: implemented\nspec_revision: 2\n---\n\nUpdated.\n",
+				Content:        "---\nschema_version: 1\nid: F-import-retries\ntitle: Import retries\nstatus: implemented\nspec_revision: 2\nimplemented_revision: 2\n---\n\nUpdated.\n",
 				ExpectedDigest: existingDigest},
 			{Path: "factory/decisions/D-new.md",
-				Content: "---\nschema_version: 1\nid: D-new\nlifecycle: accepted\nrevision: 1\n---\n\nNew decision.\n"},
+				Content: decisionDoc("D-new", "New decision")},
 		},
 		RequestID: "prop-1",
 	})
@@ -128,7 +135,7 @@ func TestProposeChangeIdempotentRetry(t *testing.T) {
 	base := testutil.HeadSHA(t, root)
 	in := v1.ProposeChangeInput{
 		ChangeSetID: "cs-i", OperationID: "op-i", ExpectedBaseSHA: base,
-		Records:   []v1.RecordChange{{Path: "factory/decisions/D-i.md", Content: "# I\n"}},
+		Records:   []v1.RecordChange{{Path: "factory/decisions/D-i.md", Content: decisionDoc("D-i", "I")}},
 		RequestID: "prop-i",
 	}
 	first := mustPropose(t, fm, in)
@@ -143,12 +150,12 @@ func TestProposeChangeOperationConflict(t *testing.T) {
 	base := testutil.HeadSHA(t, root)
 	mustPropose(t, fm, v1.ProposeChangeInput{
 		ChangeSetID: "cs-x", OperationID: "op-x", ExpectedBaseSHA: base,
-		Records:   []v1.RecordChange{{Path: "factory/decisions/D-x.md", Content: "# X\n"}},
+		Records:   []v1.RecordChange{{Path: "factory/decisions/D-x.md", Content: decisionDoc("D-x", "X")}},
 		RequestID: "prop-x1",
 	})
 	_, err := fm.ProposeChange(context.Background(), v1.ProposeChangeInput{
 		ChangeSetID: "cs-x", OperationID: "op-x", ExpectedBaseSHA: base,
-		Records:   []v1.RecordChange{{Path: "factory/decisions/D-x.md", Content: "# X v2\n"}},
+		Records:   []v1.RecordChange{{Path: "factory/decisions/D-x.md", Content: decisionDoc("D-x", "X v2")}},
 		RequestID: "prop-x2",
 	})
 	if errorCode(t, err) != v1.CodeConflict {
@@ -162,7 +169,7 @@ func TestConfirmPublicationPublishes(t *testing.T) {
 	base := testutil.HeadSHA(t, root)
 	prop := mustPropose(t, fm, v1.ProposeChangeInput{
 		ChangeSetID: "cs-p", OperationID: "op-p", ExpectedBaseSHA: base,
-		Records:   []v1.RecordChange{{Path: "factory/decisions/D-p.md", Content: "# P\n"}},
+		Records:   []v1.RecordChange{{Path: "factory/decisions/D-p.md", Content: decisionDoc("D-p", "P")}},
 		RequestID: "prop-p",
 	})
 
@@ -198,7 +205,7 @@ func TestConfirmPublicationWrongDigest(t *testing.T) {
 	base := testutil.HeadSHA(t, root)
 	mustPropose(t, fm, v1.ProposeChangeInput{
 		ChangeSetID: "cs-w", OperationID: "op-w", ExpectedBaseSHA: base,
-		Records:   []v1.RecordChange{{Path: "factory/decisions/D-w.md", Content: "# W\n"}},
+		Records:   []v1.RecordChange{{Path: "factory/decisions/D-w.md", Content: decisionDoc("D-w", "W")}},
 		RequestID: "prop-w",
 	})
 	_, err := fm.ConfirmPublication(context.Background(), v1.ConfirmPublicationInput{
@@ -214,7 +221,7 @@ func TestConfirmPublicationStaleCanonical(t *testing.T) {
 	base := testutil.HeadSHA(t, root)
 	prop := mustPropose(t, fm, v1.ProposeChangeInput{
 		ChangeSetID: "cs-st", OperationID: "op-st", ExpectedBaseSHA: base,
-		Records:   []v1.RecordChange{{Path: "factory/decisions/D-st.md", Content: "# ST\n"}},
+		Records:   []v1.RecordChange{{Path: "factory/decisions/D-st.md", Content: decisionDoc("D-st", "ST")}},
 		RequestID: "prop-st",
 	})
 	// Someone else publishes first.
@@ -238,7 +245,7 @@ func TestConfirmPublicationLostAckReplay(t *testing.T) {
 	base := testutil.HeadSHA(t, root)
 	prop := mustPropose(t, fm, v1.ProposeChangeInput{
 		ChangeSetID: "cs-la", OperationID: "op-la", ExpectedBaseSHA: base,
-		Records:   []v1.RecordChange{{Path: "factory/decisions/D-la.md", Content: "# LA\n"}},
+		Records:   []v1.RecordChange{{Path: "factory/decisions/D-la.md", Content: decisionDoc("D-la", "LA")}},
 		RequestID: "prop-la",
 	})
 	first, err := fm.ConfirmPublication(ctx, v1.ConfirmPublicationInput{
@@ -504,7 +511,7 @@ func TestProposeChangeStagedContent(t *testing.T) {
 	// A draft document with a deliberate trailing-newline state. The staged
 	// proposal must carry the file's exact bytes, not a re-typed copy.
 	draft := "factory/decisions/D-staged.md"
-	testutil.WriteFile(t, root, draft, "# Staged\n\nBody.\n\n\n")
+	testutil.WriteFile(t, root, draft, decisionDoc("D-staged", "Staged")+"\n\n")
 
 	in := v1.ProposeChangeInput{
 		ChangeSetID: "cs-staged", OperationID: "op-staged", ExpectedBaseSHA: base,
@@ -601,8 +608,8 @@ func TestConfirmMismatchNamesDifferingRecords(t *testing.T) {
 	prop := mustPropose(t, fm, v1.ProposeChangeInput{
 		ChangeSetID: "cs-mm", OperationID: "op-mm", ExpectedBaseSHA: base,
 		Records: []v1.RecordChange{
-			{Path: "factory/decisions/D-mm1.md", Content: "# M1\n"},
-			{Path: "factory/decisions/D-mm2.md", Content: "# M2\n"},
+			{Path: "factory/decisions/D-mm1.md", Content: decisionDoc("D-mm1", "M1")},
+			{Path: "factory/decisions/D-mm2.md", Content: decisionDoc("D-mm2", "M2")},
 		},
 		RequestID: "prop-mm",
 	})

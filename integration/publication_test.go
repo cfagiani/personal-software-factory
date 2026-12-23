@@ -1,8 +1,11 @@
 package integration
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	v1 "github.com/cfagiani/personal-software-factory/contracts/v1"
@@ -21,6 +24,14 @@ features: [F-export-cancel]
 Cancelling a parent job also cancels every retry scheduled for it. The
 scheduled retry window stops as soon as the cancellation is accepted.
 `
+
+// decisionDoc renders a minimal valid decision record. Staged catalog
+// records must parse with their kind's catalog parser before a proposal is
+// accepted, so mechanism tests stage valid documents.
+func decisionDoc(id, title string) string {
+	return "---\nschema_version: 1\nid: " + id + "\ntitle: " + title +
+		"\nlifecycle: accepted\nrevision: 1\n---\n\nBody.\n"
+}
 
 // TestDecisionDetectedAcrossWorktrees: a decision is proposed and published
 // from worktree A while worktree B holds an active run. B detects the
@@ -141,7 +152,7 @@ func TestStalePublicationFailsSafely(t *testing.T) {
 		"operation_id":      "op-stale-gate",
 		"expected_base_sha": base,
 		"records": []map[string]any{{
-			"path": staleDoc, "content": "# Stale decision\n",
+			"path": staleDoc, "content": decisionDoc("D-stale-gate", "Stale decision"),
 		}},
 		"request_id": "prop-stale-gate",
 	})
@@ -177,7 +188,7 @@ func TestStalePublicationFailsSafely(t *testing.T) {
 		"operation_id":      "op-recovered",
 		"expected_base_sha": moved,
 		"records": []map[string]any{{
-			"path": staleDoc, "content": "# Recovered decision\n",
+			"path": staleDoc, "content": decisionDoc("D-recovered", "Recovered decision"),
 		}},
 		"request_id": "prop-recovered",
 	})
@@ -340,7 +351,7 @@ func TestLostAckReplay(t *testing.T) {
 		"operation_id":      "op-la-gate",
 		"expected_base_sha": base,
 		"records": []map[string]any{{
-			"path": "factory/decisions/D-la-gate.md", "content": "# Lost ack decision\n",
+			"path": "factory/decisions/D-la-gate.md", "content": decisionDoc("D-la-gate", "Lost ack decision"),
 		}},
 		"request_id": "prop-la-gate",
 	})
@@ -396,5 +407,128 @@ func TestLostAckReplay(t *testing.T) {
 	})
 	if after.Status != "acknowledged" || !after.Reconciled {
 		t.Errorf("post-ack confirmation wrong: %+v", after)
+	}
+}
+
+// TestProposeChangeRejectsMalformedRecords: the staging gate rejects catalog
+// records that would brick a later catalog load. A malformed delivery JSON
+// or an unparseable feature document is refused before any proposal artifact
+// exists: no proposal ref and no ledger entry survive a rejection, while a
+// well-formed change set still proposes.
+func TestProposeChangeRejectsMalformedRecords(t *testing.T) {
+	root := seedCatalogRepo(t)
+	bin := testutil.BuildFactoryMCP(t)
+	server := startRawServer(t, bin, root)
+
+	verified := testutil.HeadSHA(t, root)
+	delivery := func(overrides map[string]any) string {
+		rec := map[string]any{
+			"schema_version":  1,
+			"change_id":       "CH-900",
+			"features":        []map[string]any{{"feature_id": "F-job-queue", "spec_revision": 2, "implemented_revision": 2}},
+			"verified_commit": verified,
+			"criteria":        []map[string]any{{"criterion_id": "AC-1", "outcome": "pass", "evidence": "go test ./..."}},
+		}
+		for k, v := range overrides {
+			if v == nil {
+				delete(rec, k)
+				continue
+			}
+			rec[k] = v
+		}
+		data, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatalf("marshal delivery: %v", err)
+		}
+		return string(data) + "\n"
+	}
+
+	cases := []struct {
+		name    string
+		path    string
+		content string
+		mustMsg string
+	}{
+		{
+			name:    "delivery-schema-version-2",
+			path:    "factory/deliveries/CH-900.json",
+			content: delivery(map[string]any{"schema_version": 2}),
+			mustMsg: "schema_version",
+		},
+		{
+			name:    "delivery-missing-verified-commit",
+			path:    "factory/deliveries/CH-901.json",
+			content: delivery(map[string]any{"verified_commit": nil}),
+			mustMsg: "verified_commit",
+		},
+		{
+			name:    "delivery-unknown-feature",
+			path:    "factory/deliveries/CH-902.json",
+			content: delivery(map[string]any{"features": []map[string]any{{"feature_id": "F-ghost", "spec_revision": 1, "implemented_revision": 1}}}),
+			mustMsg: "F-ghost",
+		},
+		{
+			name:    "delivery-invalid-json",
+			path:    "factory/deliveries/CH-903.json",
+			content: "{not json at all\n",
+			mustMsg: "CH-903.json",
+		},
+		{
+			name:    "delivery-unresolvable-verified-commit",
+			path:    "factory/deliveries/CH-904.json",
+			content: delivery(map[string]any{"verified_commit": strings.Repeat("0", 40)}),
+			mustMsg: "verified_commit",
+		},
+		{
+			name:    "feature-unparseable-front-matter",
+			path:    "factory/features/F-broken.md",
+			content: "# Just a heading, no front matter\n",
+			mustMsg: "F-broken.md",
+		},
+	}
+	for i, tc := range cases {
+		cs := fmt.Sprintf("cs-bad-%d", i)
+		op := fmt.Sprintf("op-bad-%d", i)
+		failed := server.call(t, "propose_change", map[string]any{
+			"change_set_id":     cs,
+			"operation_id":      op,
+			"expected_base_sha": testutil.HeadSHA(t, root),
+			"records": []map[string]any{{
+				"path": tc.path, "content": tc.content,
+			}},
+			"request_id": fmt.Sprintf("prop-bad-%d", i),
+		})
+		if isError, _ := failed["isError"].(bool); !isError {
+			t.Fatalf("%s: expected the proposal to be rejected: %+v", tc.name, failed)
+		}
+		if code := errorCode(t, failed); code != string(v1.CodeInvalidRequest) {
+			t.Errorf("%s: error code = %s, want INVALID_REQUEST", tc.name, code)
+		}
+		if msg := errorText(t, failed); !strings.Contains(msg, tc.mustMsg) {
+			t.Errorf("%s: error message %q does not mention %q", tc.name, msg, tc.mustMsg)
+		}
+		// No proposal artifact survived the rejection.
+		if out, err := testutil.GitTry(root, "show-ref", "--verify", "refs/factory/proposal/"+cs); err == nil {
+			t.Errorf("%s: proposal ref survived the rejection: %s", tc.name, out)
+		}
+	}
+	writes := callTyped[v1.ListPendingWritesOutput](t, server, "list_pending_writes",
+		map[string]any{"include_acknowledged": true})
+	if len(writes.Writes) != 0 {
+		t.Errorf("ledger changed despite the rejections: %+v", writes.Writes)
+	}
+
+	// The well-formed change set still proposes.
+	good := callTyped[v1.ProposeChangeOutput](t, server, "propose_change", map[string]any{
+		"change_set_id":     "cs-good-900",
+		"operation_id":      "op-good-900",
+		"expected_base_sha": testutil.HeadSHA(t, root),
+		"records": []map[string]any{{
+			"path": "factory/deliveries/CH-900.json", "content": delivery(nil),
+		}},
+		"request_id": "prop-good-900",
+	})
+	if good.Status != "proposed" {
+		t.Fatalf("well-formed delivery not proposed: %+v", good)
 	}
 }

@@ -298,6 +298,75 @@ func (s *Service) Publish(ctx context.Context, changeSetID, proposalSHA, expecte
 	return published, false, nil
 }
 
+// Integrate fast-forwards the canonical branch onto a proposal commit and
+// optionally pushes the updated branch to the remote. It closes the
+// publication loop of a confirmed change set without any manual Git steps.
+// The merge is fast-forward only: when the canonical branch carries commits
+// the proposal lacks, the call fails with CONFLICT and leaves the repository
+// untouched. Nothing is forced, no merge commit is ever created, and the
+// canonical branch must be checked out in a registered worktree — the branch
+// is never switched under the operator.
+func (s *Service) Integrate(ctx context.Context, proposalSHA string, push bool) (canonicalSHA string, pushed bool, err error) {
+	branch := s.cfg.CanonicalBranch
+	refName := "refs/heads/" + branch
+	current, rerr := s.repo.HeadOfRef(ctx, refName)
+	if rerr != nil {
+		return "", false, gitstore.CanonicalError(refName, map[string]any{"cause": rerr.Error()})
+	}
+	// Fast-forward gate: the proposal must contain the full canonical
+	// history before anything is merged.
+	if out, merr := gitRun(ctx, s.repo.WorktreeRoot,
+		"merge-base", "--is-ancestor", current, proposalSHA); merr != nil {
+		return "", false, v1.NewError(v1.CodeConflict,
+			"proposal is not a fast-forward of canonical branch %s; canonical moved and the integration fails safely", branch).
+			WithDetails(map[string]any{
+				"canonical": current,
+				"proposal":  proposalSHA,
+				"git":       strings.TrimSpace(out),
+			})
+	}
+	wt, found, werr := s.repo.WorktreeForBranch(ctx, branch)
+	if werr != nil {
+		return "", false, werr
+	}
+	if !found {
+		return "", false, v1.NewError(v1.CodeConflict,
+			"canonical branch %s is not checked out in any worktree; check it out before integrating", branch)
+	}
+	clean, cerr := s.repo.IsCleanWorktree(ctx, wt.Path)
+	if cerr != nil {
+		return "", false, cerr
+	}
+	if !clean {
+		return "", false, v1.NewError(v1.CodeConflict,
+			"canonical worktree %s has uncommitted changes; integration is blocked and left untouched",
+			wt.Path).WithDetails(map[string]any{"worktree": wt.Path})
+	}
+	out, merr := gitRun(ctx, wt.Path, "merge", "--ff-only", proposalSHA)
+	if merr != nil {
+		return "", false, v1.NewError(v1.CodeStaleSpec,
+			"proposal cannot fast-forward the canonical branch; integration fails safely").
+			WithDetails(map[string]any{"git": strings.TrimSpace(out)})
+	}
+	published, rerr := s.repo.HeadOfRef(ctx, refName)
+	if rerr != nil {
+		return "", false, rerr
+	}
+	if push {
+		remotes, rerr := gitRun(ctx, s.repo.WorktreeRoot, "remote")
+		if rerr != nil {
+			return published, false, fmt.Errorf("list remotes: %w", rerr)
+		}
+		if remote := strings.TrimSpace(strings.SplitN(strings.TrimSpace(remotes), "\n", 2)[0]); remote != "" {
+			if out, perr := gitRun(ctx, wt.Path, "push", remote, branch); perr != nil {
+				return published, false, fmt.Errorf("push %s to %s: %w: %s", branch, remote, perr, out)
+			}
+			pushed = true
+		}
+	}
+	return published, pushed, nil
+}
+
 // CanonicalCommitFor reports the canonical commit whose message carries the
 // operation ID, if any.
 func (s *Service) CanonicalCommitFor(ctx context.Context, operationID string) (string, bool, error) {

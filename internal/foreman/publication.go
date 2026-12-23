@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -331,6 +332,176 @@ func (f *Foreman) confirmResult(ctx context.Context, requestID, runID, hash stri
 	})
 	if err != nil {
 		return v1.ConfirmPublicationOutput{}, err
+	}
+	return out, nil
+}
+
+// IntegratePublication closes the publication loop of a confirmed change
+// set: it fast-forwards the canonical branch onto the confirmed proposal,
+// pushes the canonical branch when a remote is configured and push is not
+// false, and acknowledges the ledger entry in the same call, so one call
+// finishes the publication. The merge is fast-forward only — nothing is
+// forced, no merge commit is created and the canonical branch is never
+// switched under the operator. A call whose request_id replays answers from
+// the receipt; an operation the canonical branch already carries — merged by
+// hand, by an earlier call whose acknowledgment was lost, or published
+// directly in a local-only repository — is acknowledged as a no-op success.
+func (f *Foreman) IntegratePublication(ctx context.Context, in v1.IntegratePublicationInput) (v1.IntegratePublicationOutput, error) {
+	opID := strings.TrimSpace(in.OperationID)
+	if opID == "" || strings.TrimSpace(in.RequestID) == "" {
+		return v1.IntegratePublicationOutput{}, v1.NewError(v1.CodeInvalidRequest,
+			"operation_id and request_id are required")
+	}
+	cfg := f.cat.Config()
+	if cfg == nil {
+		return v1.IntegratePublicationOutput{}, notConfiguredError()
+	}
+	write, err := f.readPendingWrite(ctx, opID)
+	if err != nil {
+		return v1.IntegratePublicationOutput{}, err
+	}
+	if write.Status == "acknowledged" {
+		commit, _, _ := f.pub.CanonicalCommitFor(ctx, opID)
+		return v1.IntegratePublicationOutput{
+			OperationID: opID, Status: "acknowledged",
+			CanonicalCommit: commit, Reconciled: true,
+		}, nil
+	}
+
+	changeSetID, ok := publication.ChangeSetIDFor(write.ProposalRef)
+	if !ok {
+		return v1.IntegratePublicationOutput{}, v1.NewError(v1.CodeInternal,
+			"ledger entry %s has no factory proposal ref", opID)
+	}
+	proposalSHA, perr := f.repo.HeadOfRef(ctx, write.ProposalRef)
+	if perr != nil {
+		return v1.IntegratePublicationOutput{}, v1.NewError(v1.CodeInvalidRequest,
+			"proposal ref %s no longer exists; re-propose the change set", write.ProposalRef)
+	}
+
+	// A canonical branch that already carries the operation ends the call
+	// as a no-op success: it was integrated by hand, by an earlier call
+	// whose acknowledgment was lost, or published directly in a local-only
+	// repository.
+	commit, found, cerr := f.pub.CanonicalCommitFor(ctx, opID)
+	if cerr != nil {
+		return v1.IntegratePublicationOutput{}, cerr
+	}
+
+	remote := ""
+	if out, gerr := f.repo.GitOutput(ctx, "remote"); gerr == nil {
+		remote = strings.TrimSpace(strings.SplitN(strings.TrimSpace(out), "\n", 2)[0])
+	}
+	push := in.Push == nil || *in.Push
+	if !found && remote == "" {
+		// A local-only repository publishes directly on confirmation, so a
+		// pending entry means the confirmation never ran.
+		return v1.IntegratePublicationOutput{}, v1.NewError(v1.CodePublicationPending,
+			"operation %s is not confirmed yet; confirm_publication publishes a local-only repository directly", opID).
+			WithDetails(map[string]any{"operation_id": opID, "proposal_ref": write.ProposalRef})
+	}
+	if !found {
+		// Confirming a remote-backed repository pushes the proposal commit
+		// as refs/heads/factory-proposal/<change-set>; its presence on the
+		// remote at exactly this proposal commit is the confirmation signal.
+		out, lerr := f.repo.GitOutput(ctx, "ls-remote", "--heads", remote,
+			"refs/heads/factory-proposal/"+changeSetID)
+		if lerr != nil {
+			return v1.IntegratePublicationOutput{},
+				fmt.Errorf("inspect remote %s: %w", remote, lerr)
+		}
+		remoteSHA := strings.Fields(strings.SplitN(strings.TrimSpace(out), "\n", 2)[0])
+		if len(remoteSHA) == 0 {
+			return v1.IntegratePublicationOutput{}, v1.NewError(v1.CodePublicationPending,
+				"operation %s is not confirmed yet; run confirm_publication before integrating", opID).
+				WithDetails(map[string]any{"operation_id": opID, "proposal_ref": write.ProposalRef})
+		}
+		if remoteSHA[0] != proposalSHA {
+			return v1.IntegratePublicationOutput{}, v1.NewError(v1.CodePublicationPending,
+				"operation %s is not confirmed at the current proposal commit; run confirm_publication before integrating", opID).
+				WithDetails(map[string]any{
+					"operation_id": opID, "proposal_ref": write.ProposalRef,
+					"remote_commit": remoteSHA[0], "proposal_commit": proposalSHA,
+				})
+		}
+	}
+
+	status := "integrated"
+	if found {
+		status = "acknowledged"
+	}
+	pushed := false
+	if found {
+		// The operation reached canonical outside this call; push only syncs
+		// the canonical branch with the remote when asked.
+		if push && remote != "" {
+			if out, perr := f.repo.GitOutput(ctx, "push", remote, cfg.CanonicalBranch); perr != nil {
+				return v1.IntegratePublicationOutput{},
+					fmt.Errorf("push %s to %s: %w: %s", cfg.CanonicalBranch, remote, perr, out)
+			}
+			pushed = true
+		}
+	} else {
+		var p bool
+		commit, p, perr = f.pub.Integrate(ctx, proposalSHA, push)
+		if perr != nil {
+			return v1.IntegratePublicationOutput{}, perr
+		}
+		pushed = p
+	}
+
+	// Re-pin preparation mirrors ack_write: the canonical snapshot loads
+	// after the integration — it must reflect the merged state — and before
+	// the transaction so no catalog read holds the database open. A failed
+	// snapshot load skips the re-pin without failing the acknowledgment.
+	var snapshot *catalog.CatalogSnapshot
+	if write.RunID != "" {
+		if snap, lerr := f.cat.Load(ctx, v1.ViewCanonical); lerr == nil {
+			snapshot = snap
+		} else {
+			f.log("re-pin skipped: catalog load failed", lerr.Error())
+		}
+	}
+
+	// The acknowledgment runs in the same call so one request finishes the
+	// publication: ledger entry, proposal artifacts and run directory.
+	hash := payloadHash(in)
+	var out v1.IntegratePublicationOutput
+	runID := write.RunID
+	err = mutate(f, ctx, in.RequestID, hash, &out, func(tx *runstore.Tx) error {
+		fresh, gerr := tx.GetPendingWrite(opID)
+		if gerr != nil {
+			if errors.Is(gerr, runstore.ErrNotFound) {
+				return v1.NewError(v1.CodeNotFound, "pending write %s does not exist", opID)
+			}
+			return gerr
+		}
+		if fresh.Status == "acknowledged" {
+			// A concurrent call acknowledged first; report the same result.
+			result := v1.IntegratePublicationOutput{
+				OperationID: opID, Status: "acknowledged", Reconciled: true,
+				CanonicalCommit: commit, ProposalCommit: proposalSHA,
+			}
+			return storeResult(tx, in.RequestID, fresh.RunID, hash, &out, result)
+		}
+		if err := f.acknowledgeWrite(tx, fresh, snapshot); err != nil {
+			return err
+		}
+		result := v1.IntegratePublicationOutput{
+			OperationID: opID, Status: status, Reconciled: found,
+			CanonicalCommit: commit, Pushed: pushed, ProposalCommit: proposalSHA,
+		}
+		return storeResult(tx, in.RequestID, fresh.RunID, hash, &out, result)
+	})
+	if err != nil {
+		return v1.IntegratePublicationOutput{}, err
+	}
+	// The proposal artifacts are released once the ledger acknowledges.
+	if derr := f.pub.DropProposal(ctx, changeSetID); derr != nil {
+		f.log("proposal cleanup failed", derr.Error())
+	}
+	if runID != "" {
+		f.cleanupRunDirIfIdle(runID)
 	}
 	return out, nil
 }

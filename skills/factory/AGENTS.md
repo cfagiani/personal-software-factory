@@ -25,6 +25,9 @@ host:
   specs change through runs and publications, statuses only through
   verified delivery evidence.
 - Publications are docs-only change sets: `propose_change` →
-  `confirm_publication` → `ack_write`, one operation ID per change set.
+  `confirm_publication` → `ack_write`, one operation ID per change set. In
+  a repository that publishes through a remote, `integrate_publication`
+  fast-forwards the canonical branch, pushes it and acknowledges the ledger
+  in one call (fast-forward only, never forced).
 - When a step cannot finish, pause the run with a blocker instead of
   working around it; recover per the skill's error table.

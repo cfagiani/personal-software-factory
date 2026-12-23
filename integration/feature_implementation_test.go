@@ -547,6 +547,7 @@ F-alpha delivers its outcome to workspace owners.
 	prop = callTyped[v1.ProposeChangeOutput](t, server, "propose_change", map[string]any{
 		"change_set_id":     "cs-repin-close",
 		"operation_id":      "op-repin-close",
+		"run_id":            run.RunID,
 		"expected_base_sha": testutil.HeadSHA(t, root),
 		"records": []map[string]any{
 			{

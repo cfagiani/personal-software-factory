@@ -11,6 +11,7 @@ import (
 
 	v1 "github.com/cfagiani/personal-software-factory/contracts/v1"
 	"github.com/cfagiani/personal-software-factory/internal/foreman"
+	"github.com/cfagiani/personal-software-factory/internal/gitstore"
 	"github.com/cfagiani/personal-software-factory/internal/publication"
 	"github.com/cfagiani/personal-software-factory/internal/testutil"
 )
@@ -516,8 +517,8 @@ func TestProposeChangeStagedContent(t *testing.T) {
 
 	in := v1.ProposeChangeInput{
 		ChangeSetID: "cs-staged", OperationID: "op-staged", ExpectedBaseSHA: base,
-		Records:     []v1.RecordChange{{Path: draft, ContentPath: draft}},
-		RequestID:   "prop-staged",
+		Records:   []v1.RecordChange{{Path: draft, ContentPath: draft}},
+		RequestID: "prop-staged",
 	}
 	out := mustPropose(t, fm, in)
 	wantDigest := digestOfFile(t, filepath.Join(root, draft))
@@ -623,7 +624,7 @@ func TestConfirmMismatchNamesDifferingRecords(t *testing.T) {
 	_, err = fm.ConfirmPublication(ctx, v1.ConfirmPublicationInput{
 		OperationID: "op-mm", ChangeDigest: strings.Repeat("a", 64),
 		RecordDigests: map[string]string{
-			"factory/decisions/D-mm1.md": prop.Records[0].Digest, // matches the ledger
+			"factory/decisions/D-mm1.md": prop.Records[0].Digest,  // matches the ledger
 			"factory/decisions/D-mm2.md": strings.Repeat("b", 64), // drifted
 		},
 		RequestID: "conf-mm",
@@ -871,4 +872,419 @@ func digestOfFile(t *testing.T, path string) string {
 		t.Fatalf("read %s: %v", path, err)
 	}
 	return publication.Digest(string(data))
+}
+
+// integrateRemoteFixture builds a foreman repo whose canonical repository has
+// a local bare remote, so publications run in remote mode: confirm pushes
+// the proposal branch and integrate fast-forwards canonical and pushes it.
+func integrateRemoteFixture(t *testing.T) (string, *foreman.Foreman, string) {
+	t.Helper()
+	root, fm := newForemanRepo(t)
+	remote := t.TempDir()
+	testutil.Git(t, remote, "init", "-q", "--bare", "-b", "main", ".")
+	testutil.Git(t, root, "remote", "add", "origin", remote)
+	return root, fm, remote
+}
+
+// proposeDecision proposes a minimal decision change set and returns the
+// proposal output.
+func proposeDecision(t *testing.T, fm *foreman.Foreman, csID, opID, base, requestID string) v1.ProposeChangeOutput {
+	t.Helper()
+	return mustPropose(t, fm, v1.ProposeChangeInput{
+		ChangeSetID: csID, OperationID: opID, ExpectedBaseSHA: base,
+		Records:   []v1.RecordChange{{Path: "factory/decisions/D-" + opID + ".md", Content: decisionDoc("D-"+opID, opID)}},
+		RequestID: requestID,
+	})
+}
+
+func TestIntegratePublicationFastForwardsAndPushes(t *testing.T) {
+	root, fm, remote := integrateRemoteFixture(t)
+	ctx := context.Background()
+	base := testutil.HeadSHA(t, root)
+	prop := proposeDecision(t, fm, "cs-ig", "op-ig", base, "prop-ig")
+
+	conf, err := fm.ConfirmPublication(ctx, v1.ConfirmPublicationInput{
+		OperationID: "op-ig", ChangeDigest: prop.ChangeDigest, RequestID: "conf-ig",
+	})
+	if err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	if conf.Status != "pending" {
+		t.Fatalf("remote confirm must stay pending, got %+v", conf)
+	}
+	if got := testutil.HeadSHA(t, root); got != base {
+		t.Fatalf("confirm moved canonical in remote mode: %q", got)
+	}
+
+	out, err := fm.IntegratePublication(ctx, v1.IntegratePublicationInput{
+		OperationID: "op-ig", RequestID: "int-ig",
+	})
+	if err != nil {
+		t.Fatalf("integrate: %v", err)
+	}
+	if out.Status != "integrated" || out.Reconciled || !out.Pushed {
+		t.Errorf("integrate result wrong: %+v", out)
+	}
+	// Canonical fast-forwarded onto the proposal commit; the push synced the
+	// remote canonical branch with it.
+	if got := testutil.HeadSHA(t, root); got != prop.ProposalCommit {
+		t.Errorf("canonical = %q, want proposal commit %q", got, prop.ProposalCommit)
+	}
+	if got := strings.TrimSpace(testutil.Git(t, root, "ls-remote", remote, "refs/heads/main")); !strings.Contains(got, prop.ProposalCommit) {
+		t.Errorf("remote canonical branch not updated: %q", got)
+	}
+	// The ledger acknowledged in the same call and the proposal ref is gone.
+	writes, err := fm.ListPendingWrites(ctx, v1.ListPendingWritesInput{IncludeAcknowledged: true})
+	if err != nil {
+		t.Fatalf("list pending writes: %v", err)
+	}
+	if len(writes.Writes) != 1 || writes.Writes[0].Status != "acknowledged" {
+		t.Errorf("ledger not acknowledged by integrate: %+v", writes.Writes)
+	}
+	if refs := strings.TrimSpace(testutil.Git(t, root, "for-each-ref", "refs/factory/proposal/")); refs != "" {
+		t.Errorf("proposal ref survived integration: %q", refs)
+	}
+}
+
+func TestIntegratePublicationRequiresConfirmation(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("remote-backed operation unconfirmed", func(t *testing.T) {
+		root, fm, _ := integrateRemoteFixture(t)
+		base := testutil.HeadSHA(t, root)
+		proposeDecision(t, fm, "cs-pend", "op-pend", base, "prop-pend")
+		_, err := fm.IntegratePublication(ctx, v1.IntegratePublicationInput{
+			OperationID: "op-pend", RequestID: "int-pend",
+		})
+		if errorCode(t, err) != v1.CodePublicationPending {
+			t.Fatalf("expected PUBLICATION_PENDING, got %v", err)
+		}
+		if !strings.Contains(err.Error(), "confirm_publication") {
+			t.Errorf("error must point at confirm_publication: %v", err)
+		}
+	})
+
+	t.Run("local-only repository publishes directly", func(t *testing.T) {
+		root, fm := newForemanRepo(t)
+		base := testutil.HeadSHA(t, root)
+		proposeDecision(t, fm, "cs-lo", "op-lo", base, "prop-lo")
+		_, err := fm.IntegratePublication(ctx, v1.IntegratePublicationInput{
+			OperationID: "op-lo", RequestID: "int-lo",
+		})
+		if errorCode(t, err) != v1.CodePublicationPending {
+			t.Fatalf("expected PUBLICATION_PENDING, got %v", err)
+		}
+		if !strings.Contains(err.Error(), "confirm_publication publishes a local-only repository directly") {
+			t.Errorf("error must explain the local-only publication flow: %v", err)
+		}
+	})
+}
+
+func TestIntegratePublicationAcknowledgesLocalOnlyPublication(t *testing.T) {
+	root, fm := newForemanRepo(t)
+	ctx := context.Background()
+	base := testutil.HeadSHA(t, root)
+	prop := proposeDecision(t, fm, "cs-lp", "op-lp", base, "prop-lp")
+
+	conf, err := fm.ConfirmPublication(ctx, v1.ConfirmPublicationInput{
+		OperationID: "op-lp", ChangeDigest: prop.ChangeDigest, RequestID: "conf-lp",
+	})
+	if err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	if conf.Status != "published" {
+		t.Fatalf("local confirm must publish directly, got %+v", conf)
+	}
+
+	// The canonical branch already carries the operation: integrating acks
+	// the ledger as a no-op success instead of merging again.
+	out, err := fm.IntegratePublication(ctx, v1.IntegratePublicationInput{
+		OperationID: "op-lp", RequestID: "int-lp",
+	})
+	if err != nil {
+		t.Fatalf("integrate: %v", err)
+	}
+	if out.Status != "acknowledged" || !out.Reconciled {
+		t.Errorf("expected a reconciled no-op success, got %+v", out)
+	}
+	if out.CanonicalCommit != conf.CanonicalCommit {
+		t.Errorf("canonical commit %q != confirmed %q", out.CanonicalCommit, conf.CanonicalCommit)
+	}
+	writes, err := fm.ListPendingWrites(ctx, v1.ListPendingWritesInput{IncludeAcknowledged: true})
+	if err != nil {
+		t.Fatalf("list pending writes: %v", err)
+	}
+	if len(writes.Writes) != 1 || writes.Writes[0].Status != "acknowledged" {
+		t.Errorf("ledger not acknowledged: %+v", writes.Writes)
+	}
+}
+
+func TestIntegratePublicationDivergedCanonical(t *testing.T) {
+	root, fm, remote := integrateRemoteFixture(t)
+	ctx := context.Background()
+	base := testutil.HeadSHA(t, root)
+	prop := proposeDecision(t, fm, "cs-div", "op-div", base, "prop-div")
+	if _, err := fm.ConfirmPublication(ctx, v1.ConfirmPublicationInput{
+		OperationID: "op-div", ChangeDigest: prop.ChangeDigest, RequestID: "conf-div",
+	}); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+
+	// Canonical moves ahead by hand: the proposal is no longer a
+	// fast-forward and the integration must fail safely.
+	testutil.WriteFile(t, root, "README.md", "diverged\n")
+	testutil.CommitAll(t, root, "canonical diverges")
+	diverged := testutil.HeadSHA(t, root)
+
+	_, err := fm.IntegratePublication(ctx, v1.IntegratePublicationInput{
+		OperationID: "op-div", RequestID: "int-div",
+	})
+	if errorCode(t, err) != v1.CodeConflict {
+		t.Fatalf("expected CONFLICT for a diverged canonical, got %v", err)
+	}
+	if got := testutil.HeadSHA(t, root); got != diverged {
+		t.Errorf("failed integration moved canonical: %q != %q", got, diverged)
+	}
+	if got := strings.TrimSpace(testutil.Git(t, root, "ls-remote", remote, "refs/heads/main")); got != "" {
+		t.Errorf("failed integration pushed canonical: %q", got)
+	}
+	writes, err := fm.ListPendingWrites(ctx, v1.ListPendingWritesInput{})
+	if err != nil {
+		t.Fatalf("list pending writes: %v", err)
+	}
+	if len(writes.Writes) != 1 || writes.Writes[0].Status != "pending" {
+		t.Errorf("ledger must stay pending after a conflict: %+v", writes.Writes)
+	}
+	if refs := strings.TrimSpace(testutil.Git(t, root, "for-each-ref", "refs/factory/proposal/")); refs == "" {
+		t.Error("the proposal ref must survive a conflict for repair or re-propose")
+	}
+}
+
+func TestIntegratePublicationPushFalse(t *testing.T) {
+	root, fm, remote := integrateRemoteFixture(t)
+	ctx := context.Background()
+	base := testutil.HeadSHA(t, root)
+	prop := proposeDecision(t, fm, "cs-np", "op-np", base, "prop-np")
+	if _, err := fm.ConfirmPublication(ctx, v1.ConfirmPublicationInput{
+		OperationID: "op-np", ChangeDigest: prop.ChangeDigest, RequestID: "conf-np",
+	}); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	push := false
+	out, err := fm.IntegratePublication(ctx, v1.IntegratePublicationInput{
+		OperationID: "op-np", Push: &push, RequestID: "int-np",
+	})
+	if err != nil {
+		t.Fatalf("integrate: %v", err)
+	}
+	if out.Status != "integrated" || out.Pushed {
+		t.Errorf("push:false result wrong: %+v", out)
+	}
+	if got := testutil.HeadSHA(t, root); got != prop.ProposalCommit {
+		t.Errorf("canonical = %q, want proposal commit %q", got, prop.ProposalCommit)
+	}
+	if got := strings.TrimSpace(testutil.Git(t, root, "ls-remote", remote, "refs/heads/main")); got != "" {
+		t.Errorf("push:false touched the remote canonical branch: %q", got)
+	}
+}
+
+func TestIntegratePublicationDoubleIntegrate(t *testing.T) {
+	root, fm, remote := integrateRemoteFixture(t)
+	ctx := context.Background()
+	base := testutil.HeadSHA(t, root)
+	prop := proposeDecision(t, fm, "cs-dbl", "op-dbl", base, "prop-dbl")
+	if _, err := fm.ConfirmPublication(ctx, v1.ConfirmPublicationInput{
+		OperationID: "op-dbl", ChangeDigest: prop.ChangeDigest, RequestID: "conf-dbl",
+	}); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	first, err := fm.IntegratePublication(ctx, v1.IntegratePublicationInput{
+		OperationID: "op-dbl", RequestID: "int-dbl-1",
+	})
+	if err != nil {
+		t.Fatalf("first integrate: %v", err)
+	}
+	if first.Status != "integrated" || first.RequestReused {
+		t.Fatalf("first integrate result wrong: %+v", first)
+	}
+
+	// A second call with a different request id reports the recorded result
+	// and never attempts another merge.
+	second, err := fm.IntegratePublication(ctx, v1.IntegratePublicationInput{
+		OperationID: "op-dbl", RequestID: "int-dbl-2",
+	})
+	if err != nil {
+		t.Fatalf("second integrate: %v", err)
+	}
+	if second.Status != "acknowledged" || !second.Reconciled {
+		t.Errorf("second integrate must report the recorded result, got %+v", second)
+	}
+	if second.CanonicalCommit != first.CanonicalCommit {
+		t.Errorf("second integrate reported a different commit: %q != %q",
+			second.CanonicalCommit, first.CanonicalCommit)
+	}
+	if got := testutil.HeadSHA(t, root); got != prop.ProposalCommit {
+		t.Errorf("second integrate moved canonical: %q", got)
+	}
+	if got := strings.TrimSpace(testutil.Git(t, root, "ls-remote", remote, "refs/heads/main")); !strings.Contains(got, prop.ProposalCommit) {
+		t.Errorf("remote canonical branch not updated: %q", got)
+	}
+
+	// The same request id replays idempotently: the acknowledged ledger
+	// answers from the reconciliation path with the recorded result —
+	// mirroring confirm_publication — and no merge is attempted again.
+	replay, err := fm.IntegratePublication(ctx, v1.IntegratePublicationInput{
+		OperationID: "op-dbl", RequestID: "int-dbl-1",
+	})
+	if err != nil {
+		t.Fatalf("replay: %v", err)
+	}
+	if replay.Status != "acknowledged" || replay.CanonicalCommit != first.CanonicalCommit {
+		t.Errorf("replay result wrong: %+v", replay)
+	}
+	if got := testutil.HeadSHA(t, root); got != prop.ProposalCommit {
+		t.Errorf("replay moved canonical: %q", got)
+	}
+}
+
+func TestIntegratePublicationLostAckReplay(t *testing.T) {
+	root, fm, _ := integrateRemoteFixture(t)
+	ctx := context.Background()
+	base := testutil.HeadSHA(t, root)
+	prop := proposeDecision(t, fm, "cs-la", "op-la", base, "prop-la")
+	if _, err := fm.ConfirmPublication(ctx, v1.ConfirmPublicationInput{
+		OperationID: "op-la", ChangeDigest: prop.ChangeDigest, RequestID: "conf-la",
+	}); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	// The merge lands on canonical by hand, but the acknowledgment is lost:
+	// the ledger entry stays pending.
+	testutil.Git(t, root, "merge", "--ff-only", "refs/factory/proposal/cs-la")
+
+	out, err := fm.IntegratePublication(ctx, v1.IntegratePublicationInput{
+		OperationID: "op-la", RequestID: "int-la-1",
+	})
+	if err != nil {
+		t.Fatalf("integrate after manual merge: %v", err)
+	}
+	if out.Status != "acknowledged" || !out.Reconciled {
+		t.Errorf("integrate must recognize the accepted commit: %+v", out)
+	}
+	if out.CanonicalCommit != prop.ProposalCommit {
+		t.Errorf("canonical commit %q != %q", out.CanonicalCommit, prop.ProposalCommit)
+	}
+
+	// The same request replays idempotently: the acknowledged ledger answers
+	// from the reconciliation path with the recorded result — mirroring
+	// confirm_publication — and no merge is attempted again.
+	replay, err := fm.IntegratePublication(ctx, v1.IntegratePublicationInput{
+		OperationID: "op-la", RequestID: "int-la-1",
+	})
+	if err != nil {
+		t.Fatalf("replay: %v", err)
+	}
+	if !replay.Reconciled || replay.Status != "acknowledged" ||
+		replay.CanonicalCommit != out.CanonicalCommit {
+		t.Errorf("replay result wrong: %+v", replay)
+	}
+	writes, err := fm.ListPendingWrites(ctx, v1.ListPendingWritesInput{IncludeAcknowledged: true})
+	if err != nil {
+		t.Fatalf("list pending writes: %v", err)
+	}
+	if len(writes.Writes) != 1 || writes.Writes[0].Status != "acknowledged" {
+		t.Errorf("ledger not acknowledged: %+v", writes.Writes)
+	}
+}
+
+func TestIntegratePublicationRepinsOwnPublishedSpec(t *testing.T) {
+	root, fm := newForemanRepo(t)
+	ctx := context.Background()
+	run := startFeatureRun(t, fm, "req-ig-repin", "F-new-seed")
+	rel := filepath.Join(root, "factory", "features", "F-new-seed.md")
+	prop := mustPropose(t, fm, v1.ProposeChangeInput{
+		ChangeSetID: "cs-igr", OperationID: "op-igr", RunID: run.RunID,
+		ExpectedBaseSHA: testutil.HeadSHA(t, root),
+		Records: []v1.RecordChange{{
+			Path: "factory/features/F-new-seed.md",
+			Content: featureDoc("F-new-seed", "Export usage dashboard",
+				"fully-specified", 2, 0,
+				"## Outcome\nWorkspace owners see export usage trends.\n\n"+
+					"## Acceptance criteria\n\n- AC-1: the dashboard shows export counts.\n"),
+			ExpectedDigest: digestOfFile(t, rel),
+		}},
+		RequestID: "prop-igr",
+	})
+	if _, err := fm.ConfirmPublication(ctx, v1.ConfirmPublicationInput{
+		OperationID: "op-igr", ChangeDigest: prop.ChangeDigest, RequestID: "conf-igr",
+	}); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	// The integrated acknowledgment runs the same reconciliation as
+	// ack_write: the run's pin advances to the revision it just published.
+	if _, err := fm.IntegratePublication(ctx, v1.IntegratePublicationInput{
+		OperationID: "op-igr", RequestID: "int-igr",
+	}); err != nil {
+		t.Fatalf("integrate: %v", err)
+	}
+	view, err := fm.GetRun(ctx, v1.GetRunInput{RunID: run.RunID})
+	if err != nil {
+		t.Fatalf("get run: %v", err)
+	}
+	if view.PinnedRevisions["F-new-seed"] != 2 {
+		t.Errorf("pin after the integrated ack = %d, want 2", view.PinnedRevisions["F-new-seed"])
+	}
+}
+
+func TestIntegratePublicationCleansIdleRunDir(t *testing.T) {
+	root, fm := newForemanRepo(t)
+	ctx := context.Background()
+	repo, err := gitstore.Discover(ctx, root)
+	if err != nil {
+		t.Fatalf("discover: %v", err)
+	}
+	run := startFeatureRun(t, fm, "req-ig-dir", "F-new-seed")
+	runDir := repo.RunDir(run.RunID)
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, root, filepath.Join(runDir, "notes.md"), "working notes\n")
+
+	base := testutil.HeadSHA(t, root)
+	prop := mustPropose(t, fm, v1.ProposeChangeInput{
+		ChangeSetID: "cs-dir", OperationID: "op-dir", RunID: run.RunID,
+		ExpectedBaseSHA: base,
+		Records: []v1.RecordChange{{
+			Path: "factory/decisions/D-dir.md", Content: decisionDoc("D-dir", "Dir"),
+		}},
+		RequestID: "prop-dir",
+	})
+	if _, err := fm.ConfirmPublication(ctx, v1.ConfirmPublicationInput{
+		OperationID: "op-dir", ChangeDigest: prop.ChangeDigest, RequestID: "conf-dir",
+	}); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+
+	// Cancelling while the publication is pending keeps the run directory:
+	// the acknowledgment is what releases it.
+	if _, err := fm.CancelRun(ctx, v1.CancelRunInput{RunID: run.RunID, RequestID: "cancel-dir"}); err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	if _, err := os.Stat(runDir); err != nil {
+		t.Fatalf("run directory vanished while a publication was pending: %v", err)
+	}
+
+	// The integration acknowledges the run-linked publication; the run is
+	// terminal and no write is pending, so the directory is discarded.
+	out, err := fm.IntegratePublication(ctx, v1.IntegratePublicationInput{
+		OperationID: "op-dir", RequestID: "int-dir",
+	})
+	if err != nil {
+		t.Fatalf("integrate: %v", err)
+	}
+	if out.Status != "acknowledged" || !out.Reconciled {
+		t.Errorf("integrate result wrong: %+v", out)
+	}
+	if _, err := os.Stat(runDir); !os.IsNotExist(err) {
+		t.Errorf("run directory survived the acknowledgment: %v", err)
+	}
 }

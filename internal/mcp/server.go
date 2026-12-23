@@ -54,6 +54,7 @@ const (
 	ToolRecordDisposition    = "record_impact_disposition"
 	ToolProposeChange        = "propose_change"
 	ToolConfirmPublication   = "confirm_publication"
+	ToolIntegratePublication = "integrate_publication"
 )
 
 // Services bundles the dependencies tool handlers dispatch into.
@@ -264,6 +265,10 @@ func registerRunTools(server *sdk.Server, svc *Services) {
 	bindRun(server, svc, ToolConfirmPublication, "Publish a confirmed change set to the canonical branch; replays after a lost acknowledgment recognize the accepted commit.",
 		func(ctx context.Context, fm *foreman.Foreman, in v1.ConfirmPublicationInput) (v1.ConfirmPublicationOutput, error) {
 			return fm.ConfirmPublication(ctx, in)
+		})
+	bindRun(server, svc, ToolIntegratePublication, "Integrate a confirmed publication onto the canonical branch: fast-forward merge only (never forced, never a merge commit, never a branch switch), pushes the canonical branch unless push is false, and acknowledges the ledger entry in the same call.",
+		func(ctx context.Context, fm *foreman.Foreman, in v1.IntegratePublicationInput) (v1.IntegratePublicationOutput, error) {
+			return fm.IntegratePublication(ctx, in)
 		})
 }
 

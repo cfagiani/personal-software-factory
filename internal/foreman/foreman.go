@@ -934,19 +934,8 @@ func (f *Foreman) AckWrite(ctx context.Context, in v1.AckWriteInput) (v1.AckWrit
 					"proposal_ref": write.ProposalRef,
 				})
 		}
-		if err := tx.AckPendingWrite(write.ID); err != nil {
+		if err := f.acknowledgeWrite(tx, write, snapshot); err != nil {
 			return err
-		}
-		if write.RunID != "" && snapshot != nil {
-			if rerr := repinRunFeatures(tx, snapshot, write); rerr != nil {
-				return rerr
-			}
-			// The manifest follows the canonical content in the same pass, so
-			// later refreshes never report the acknowledged publication as
-			// drift.
-			if _, rerr := f.refreshManifest(tx, write.RunID, snapshot); rerr != nil {
-				return rerr
-			}
 		}
 		proposalRef = write.ProposalRef
 		runID = write.RunID
@@ -974,6 +963,32 @@ func (f *Foreman) AckWrite(ctx context.Context, in v1.AckWriteInput) (v1.AckWrit
 		f.cleanupRunDirIfIdle(runID)
 	}
 	return out, nil
+}
+
+// acknowledgeWrite acks one pending ledger entry and, for a run-linked
+// write, advances the run's feature pins to the canonical revisions the
+// publication delivered and refreshes the run manifest in the same pass.
+// Both ack_write and integrate_publication finish a publication through
+// this reconciliation so the two paths never diverge. The snapshot may be
+// nil when the catalog could not be loaded: the acknowledgment then
+// proceeds without the re-pin.
+func (f *Foreman) acknowledgeWrite(tx *runstore.Tx, write *runstore.PendingWrite,
+	snapshot *catalog.CatalogSnapshot) error {
+	if err := tx.AckPendingWrite(write.ID); err != nil {
+		return err
+	}
+	if write.RunID != "" && snapshot != nil {
+		if err := repinRunFeatures(tx, snapshot, write); err != nil {
+			return err
+		}
+		// The manifest follows the canonical content in the same pass, so
+		// later refreshes never report the acknowledged publication as
+		// drift.
+		if _, err := f.refreshManifest(tx, write.RunID, snapshot); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // repinRunFeatures advances a run's feature pins to the canonical revisions
@@ -1176,6 +1191,8 @@ func markReused(out any) {
 	case *v1.ProposeChangeOutput:
 		o.RequestReused = true
 	case *v1.ConfirmPublicationOutput:
+		o.RequestReused = true
+	case *v1.IntegratePublicationOutput:
 		o.RequestReused = true
 	case *v1.CancelRunOutput:
 		o.RequestReused = true

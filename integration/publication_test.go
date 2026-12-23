@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	v1 "github.com/cfagiani/personal-software-factory/contracts/v1"
 	"github.com/cfagiani/personal-software-factory/internal/testutil"
@@ -530,5 +531,343 @@ func TestProposeChangeRejectsMalformedRecords(t *testing.T) {
 	})
 	if good.Status != "proposed" {
 		t.Fatalf("well-formed delivery not proposed: %+v", good)
+	}
+}
+
+// remoteFixture adds a local bare remote to a project repository so
+// publications run in remote mode: confirmations stay pending until
+// integrate_publication fast-forwards canonical and pushes it.
+func remoteFixture(t *testing.T, root string) string {
+	t.Helper()
+	remote := t.TempDir()
+	testutil.Git(t, remote, "init", "-q", "--bare", "-b", "main", ".")
+	testutil.Git(t, root, "remote", "add", "origin", remote)
+	return remote
+}
+
+// TestIntegratePublicationClosesRemoteLoop walks a full feature run against
+// a repository with a remote. Every confirmation stays pending until
+// integrate_publication fast-forwards canonical, pushes it and acknowledges
+// the ledger in the same call. The define publication is integrated through
+// the same tool, so the run's re-pin rides on the integration acknowledgment;
+// the completed run's directory is discarded once its last publication is
+// integrated.
+func TestIntegratePublicationClosesRemoteLoop(t *testing.T) {
+	root := newProjectRepo(t)
+	writeBaseline(t, root, baselineOpts{})
+	remote := remoteFixture(t, root)
+	bin := testutil.BuildFactoryMCP(t)
+	server := startRawServer(t, bin, root)
+
+	run := callTyped[v1.StartRunOutput](t, server, "start_run", map[string]any{
+		"workflow_key": "feature-implementation",
+		"feature_ids":  []string{"F-alpha"},
+		"request_id":   "req-ig-loop",
+	})
+
+	// Define: the run publishes the fully-specified spec at a bumped
+	// revision through a run-linked change set.
+	alphaRel := filepath.Join("factory", "features", "F-alpha.md")
+	specified := `---
+schema_version: 1
+id: F-alpha
+title: Alpha notes
+status: fully-specified
+spec_revision: 2
+---
+
+## Outcome
+
+F-alpha delivers its outcome to workspace owners.
+
+## Acceptance criteria
+
+- AC-1: F-alpha behaves as specified.
+- AC-2: F-alpha rejects invalid input.
+`
+	prop := callTyped[v1.ProposeChangeOutput](t, server, "propose_change", map[string]any{
+		"change_set_id":     "cs-ig-define",
+		"operation_id":      "op-ig-define",
+		"run_id":            run.RunID,
+		"expected_base_sha": testutil.HeadSHA(t, root),
+		"records": []map[string]any{{
+			"path":            alphaRel,
+			"content":         specified,
+			"expected_digest": fileDigest(t, filepath.Join(root, alphaRel)),
+		}},
+		"request_id": "prop-ig-define",
+	})
+	conf := callTyped[v1.ConfirmPublicationOutput](t, server, "confirm_publication", map[string]any{
+		"operation_id":  "op-ig-define",
+		"change_digest": prop.ChangeDigest,
+		"request_id":    "conf-ig-define",
+	})
+	if conf.Status != "pending" {
+		t.Fatalf("remote confirm must stay pending: %+v", conf)
+	}
+	ig := callTyped[v1.IntegratePublicationOutput](t, server, "integrate_publication", map[string]any{
+		"operation_id": "op-ig-define", "request_id": "int-ig-define",
+	})
+	if ig.Status != "integrated" || !ig.Pushed || ig.Reconciled {
+		t.Fatalf("define integration failed: %+v", ig)
+	}
+	if got := testutil.HeadSHA(t, root); got != ig.CanonicalCommit {
+		t.Fatalf("canonical = %q, integrated commit %q", got, ig.CanonicalCommit)
+	}
+	if got := strings.TrimSpace(testutil.Git(t, root, "ls-remote", remote, "refs/heads/main")); !strings.Contains(got, ig.CanonicalCommit) {
+		t.Fatalf("remote canonical branch not updated: %q", got)
+	}
+
+	// The integrated acknowledgment runs the same reconciliation ack_write
+	// does: the run re-pinned to the revision it just published.
+	view := callTyped[v1.GetRunOutput](t, server, "get_run", map[string]any{"run_id": run.RunID})
+	if view.PinnedRevisions["F-alpha"] != 2 {
+		t.Fatalf("pin after integration = %d, want 2: %+v", view.PinnedRevisions["F-alpha"], view.PinnedRevisions)
+	}
+
+	// Define submits at the published revision and advances.
+	claim := callTyped[v1.ClaimStepOutput](t, server, "claim_step", map[string]any{
+		"run_id": run.RunID, "step_id": "define", "request_id": "claim-ig-define",
+	})
+	done := callTyped[v1.SubmitResultOutput](t, server, "submit_result", map[string]any{
+		"run_id": run.RunID, "step_id": "define", "generation": claim.Generation,
+		"outputs": map[string]any{
+			"feature_id": "F-alpha", "spec_revision": 2, "status": "fully-specified",
+		},
+		"request_id": "submit-ig-define",
+	})
+	if done.NextStep == nil || done.NextStep.StepID != "plan" {
+		t.Fatalf("define did not advance: %+v", done)
+	}
+
+	// Plan: pinned at the published revision, covering both criteria.
+	info := callTyped[v1.FactoryInfoOutput](t, server, "factory_info", map[string]any{})
+	runDir := filepath.Join(info.RunsDir, run.RunID)
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, runDir, "plan.md",
+		"# Alpha plan\n\n- AC-1 → internal/notes store test\n- AC-2 → internal/notes validation test\n")
+	claim = callTyped[v1.ClaimStepOutput](t, server, "claim_step", map[string]any{
+		"run_id": run.RunID, "step_id": "plan", "request_id": "claim-ig-plan",
+	})
+	callTyped[v1.SaveCheckpointOutput](t, server, "save_checkpoint", map[string]any{
+		"run_id": run.RunID, "generation": claim.Generation,
+		"branch": "feature/alpha", "next_action": "implement the plan",
+		"files":      []map[string]any{{"path": filepath.Join(runDir, "plan.md"), "kind": "plan"}},
+		"request_id": "cp-ig-plan",
+	})
+	done = callTyped[v1.SubmitResultOutput](t, server, "submit_result", map[string]any{
+		"run_id": run.RunID, "step_id": "plan", "generation": claim.Generation,
+		"outputs": map[string]any{
+			"plan_digest": "alpha-plan", "spec_revision": 2,
+			"canonical_commit": testutil.HeadSHA(t, root),
+		},
+		"request_id": "submit-ig-plan",
+	})
+	if done.NextStep == nil || done.NextStep.StepID != "implement" {
+		t.Fatalf("plan did not advance: %+v", done)
+	}
+
+	// Implement: real code on a feature branch branched from the current
+	// canonical head, then integrated by an ordinary fast-forward merge.
+	testutil.Git(t, root, "checkout", "-b", "feature/alpha")
+	testutil.WriteFile(t, root, "internal/notes/store.go", "package notes\n")
+	testutil.CommitAll(t, root, "alpha: note store")
+	shaA := testutil.HeadSHA(t, root)
+	testutil.Git(t, root, "checkout", "main")
+	testutil.Git(t, root, "merge", "--ff-only", "feature/alpha")
+
+	claim = callTyped[v1.ClaimStepOutput](t, server, "claim_step", map[string]any{
+		"run_id": run.RunID, "step_id": "implement", "request_id": "claim-ig-implement",
+	})
+	callTyped[v1.SaveCheckpointOutput](t, server, "save_checkpoint", map[string]any{
+		"run_id": run.RunID, "generation": claim.Generation,
+		"branch": "feature/alpha", "base_sha": testutil.HeadSHA(t, root),
+		"working_sha": shaA, "next_action": "verify the criteria",
+		"request_id": "cp-ig-implement",
+	})
+	done = callTyped[v1.SubmitResultOutput](t, server, "submit_result", map[string]any{
+		"run_id": run.RunID, "step_id": "implement", "generation": claim.Generation,
+		"outputs": map[string]any{
+			"working_sha": shaA, "test_summary": "both criterion tests pass",
+		},
+		"request_id": "submit-ig-implement",
+	})
+	if done.NextStep == nil || done.NextStep.StepID != "verify" {
+		t.Fatalf("implement did not advance: %+v", done)
+	}
+
+	// Verify: criterion evidence at the integrated commit.
+	claim = callTyped[v1.ClaimStepOutput](t, server, "claim_step", map[string]any{
+		"run_id": run.RunID, "step_id": "verify", "request_id": "claim-ig-verify",
+	})
+	done = callTyped[v1.SubmitResultOutput](t, server, "submit_result", map[string]any{
+		"run_id": run.RunID, "step_id": "verify", "generation": claim.Generation,
+		"outputs": map[string]any{
+			"verified_commit": shaA,
+			"criteria_results": []any{
+				map[string]any{"criterion_id": "AC-1", "outcome": "pass", "evidence": "go test ./internal/notes"},
+				map[string]any{"criterion_id": "AC-2", "outcome": "pass", "evidence": "go test ./internal/notes"},
+			},
+		},
+		"request_id": "submit-ig-verify",
+	})
+	if done.NextStep == nil || done.NextStep.StepID != "close" {
+		t.Fatalf("verify did not advance: %+v", done)
+	}
+
+	// Close: the delivery record and the implemented status publish together
+	// at the re-pinned revision. The confirmation stays pending; the run
+	// completes on the pending write and the integration finishes it.
+	implemented := strings.Replace(specified, "status: fully-specified", "status: implemented", 1)
+	implemented = strings.Replace(implemented, "spec_revision: 2\n",
+		"spec_revision: 2\nimplemented_revision: 2\n", 1)
+	delivery := fmt.Sprintf(`{
+  "schema_version": 1,
+  "change_id": "CH-301",
+  "features": [
+    {"feature_id": "F-alpha", "spec_revision": 2, "implemented_revision": 2}
+  ],
+  "verified_commit": %q,
+  "criteria": [
+    {"criterion_id": "AC-1", "outcome": "pass", "evidence": "go test ./internal/notes"},
+    {"criterion_id": "AC-2", "outcome": "pass", "evidence": "go test ./internal/notes"}
+  ],
+  "evidence": ["docs/reviews/CH-301.md"],
+  "published_at": %q
+}
+`, shaA, time.Now().UTC().Format(time.RFC3339))
+
+	prop = callTyped[v1.ProposeChangeOutput](t, server, "propose_change", map[string]any{
+		"change_set_id":     "cs-ig-close",
+		"operation_id":      "op-ig-close",
+		"run_id":            run.RunID,
+		"expected_base_sha": testutil.HeadSHA(t, root),
+		"records": []map[string]any{
+			{
+				"path":            alphaRel,
+				"content":         implemented,
+				"expected_digest": fileDigest(t, filepath.Join(root, alphaRel)),
+			},
+			{
+				"path":    "factory/deliveries/CH-301.json",
+				"content": delivery,
+			},
+		},
+		"request_id": "prop-ig-close",
+	})
+	conf = callTyped[v1.ConfirmPublicationOutput](t, server, "confirm_publication", map[string]any{
+		"operation_id":  "op-ig-close",
+		"change_digest": prop.ChangeDigest,
+		"request_id":    "conf-ig-close",
+	})
+	if conf.Status != "pending" {
+		t.Fatalf("closeout confirm must stay pending: %+v", conf)
+	}
+
+	claim = callTyped[v1.ClaimStepOutput](t, server, "claim_step", map[string]any{
+		"run_id": run.RunID, "step_id": "close", "request_id": "claim-ig-close",
+	})
+	done = callTyped[v1.SubmitResultOutput](t, server, "submit_result", map[string]any{
+		"run_id": run.RunID, "step_id": "close", "generation": claim.Generation,
+		"outputs": map[string]any{
+			"delivery_change_id":       "CH-301",
+			"implemented_revision":     2,
+			"publication_operation_id": "op-ig-close",
+		},
+		"request_id": "submit-ig-close",
+	})
+	if done.RunStatus != v1.RunCompleted {
+		t.Fatalf("closeout did not complete the run: %+v", done)
+	}
+	// The run directory survives while the closeout publication is pending.
+	if _, err := os.Stat(runDir); err != nil {
+		t.Fatalf("run directory vanished while a publication was pending: %v", err)
+	}
+
+	ig = callTyped[v1.IntegratePublicationOutput](t, server, "integrate_publication", map[string]any{
+		"operation_id": "op-ig-close", "request_id": "int-ig-close",
+	})
+	if ig.Status != "integrated" || !ig.Pushed {
+		t.Fatalf("closeout integration failed: %+v", ig)
+	}
+	if got := testutil.HeadSHA(t, root); got != ig.CanonicalCommit {
+		t.Fatalf("canonical = %q, integrated commit %q", got, ig.CanonicalCommit)
+	}
+	if got := strings.TrimSpace(testutil.Git(t, root, "ls-remote", remote, "refs/heads/main")); !strings.Contains(got, ig.CanonicalCommit) {
+		t.Fatalf("remote canonical branch not updated: %q", got)
+	}
+	// The run is terminal and no publication is pending: its directory is
+	// discarded with the acknowledgment.
+	if _, err := os.Stat(runDir); !os.IsNotExist(err) {
+		t.Errorf("run directory survived the integrated closeout: %v", err)
+	}
+
+	// The ledger is fully acknowledged and every proposal artifact is gone.
+	writes := callTyped[v1.ListPendingWritesOutput](t, server, "list_pending_writes", map[string]any{
+		"include_acknowledged": true,
+	})
+	if len(writes.Writes) != 2 {
+		t.Fatalf("expected both publications in the ledger: %+v", writes.Writes)
+	}
+	for _, w := range writes.Writes {
+		if w.Status != "acknowledged" {
+			t.Errorf("operation %s not acknowledged: %q", w.OperationID, w.Status)
+		}
+	}
+	if refs := strings.TrimSpace(testutil.Git(t, root, "for-each-ref", "refs/factory/proposal/")); refs != "" {
+		t.Errorf("proposal refs survived the integrations: %q", refs)
+	}
+}
+
+// TestIntegratePublicationDivergedCanonicalFailsSafely: when canonical moved
+// ahead by hand, the integration fails with CONFLICT and leaves canonical,
+// the remote and the ledger untouched.
+func TestIntegratePublicationDivergedCanonicalFailsSafely(t *testing.T) {
+	root := newProjectRepo(t)
+	writeBaseline(t, root, baselineOpts{})
+	remote := remoteFixture(t, root)
+	bin := testutil.BuildFactoryMCP(t)
+	server := startRawServer(t, bin, root)
+
+	prop := callTyped[v1.ProposeChangeOutput](t, server, "propose_change", map[string]any{
+		"change_set_id":     "cs-ig-div",
+		"operation_id":      "op-ig-div",
+		"expected_base_sha": testutil.HeadSHA(t, root),
+		"records": []map[string]any{{
+			"path": "factory/decisions/D-ig-div.md", "content": decisionDoc("D-ig-div", "IG div"),
+		}},
+		"request_id": "prop-ig-div",
+	})
+	callTyped[v1.ConfirmPublicationOutput](t, server, "confirm_publication", map[string]any{
+		"operation_id":  "op-ig-div",
+		"change_digest": prop.ChangeDigest,
+		"request_id":    "conf-ig-div",
+	})
+
+	// Canonical diverges by hand: the proposal is no longer a fast-forward.
+	testutil.WriteFile(t, root, "README.md", "diverged\n")
+	testutil.CommitAll(t, root, "canonical diverges")
+	diverged := testutil.HeadSHA(t, root)
+
+	failed := server.call(t, "integrate_publication", map[string]any{
+		"operation_id": "op-ig-div", "request_id": "int-ig-div",
+	})
+	if isError, _ := failed["isError"].(bool); !isError {
+		t.Fatalf("expected the integration to fail: %+v", failed)
+	}
+	if code := errorCode(t, failed); code != string(v1.CodeConflict) {
+		t.Errorf("error code = %s, want CONFLICT", code)
+	}
+	if got := testutil.HeadSHA(t, root); got != diverged {
+		t.Errorf("failed integration moved canonical: %q", got)
+	}
+	if got := strings.TrimSpace(testutil.Git(t, root, "ls-remote", remote, "refs/heads/main")); got != "" {
+		t.Errorf("failed integration pushed canonical: %q", got)
+	}
+	writes := callTyped[v1.ListPendingWritesOutput](t, server, "list_pending_writes", map[string]any{})
+	if len(writes.Writes) != 1 || writes.Writes[0].Status != "pending" {
+		t.Errorf("ledger must stay pending after a conflict: %+v", writes.Writes)
 	}
 }

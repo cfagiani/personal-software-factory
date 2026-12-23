@@ -96,3 +96,37 @@ type ConfirmPublicationOutput struct {
 	ProposalCommit string `json:"proposal_commit,omitempty"`
 	RequestReused  bool   `json:"request_reused,omitempty"`
 }
+
+// IntegratePublicationInput integrates a confirmed publication onto the
+// canonical branch of a repository that publishes through a remote. The
+// integration is a fast-forward merge only: it never forces, never creates
+// merge commits and never switches branches under the operator.
+type IntegratePublicationInput struct {
+	RepoSelector
+	OperationID string `json:"operation_id"`
+	// Push controls whether the integrated canonical branch is pushed to
+	// the configured remote. It defaults to true; false integrates the
+	// local canonical branch only.
+	Push      *bool  `json:"push,omitempty"`
+	RequestID string `json:"request_id"`
+}
+
+// IntegratePublicationOutput reports the integration result.
+type IntegratePublicationOutput struct {
+	OperationID string `json:"operation_id"`
+	// Status is "integrated" when this call fast-forwarded the canonical
+	// branch, or "acknowledged" when the canonical branch already carried
+	// the operation — by hand, by an earlier call whose acknowledgment was
+	// lost, or by a local-only publication.
+	Status string `json:"status"`
+	// CanonicalCommit is the canonical commit carrying the operation ID.
+	CanonicalCommit string `json:"canonical_commit"`
+	// Pushed is true when the canonical branch reached the remote.
+	Pushed bool `json:"pushed,omitempty"`
+	// Reconciled is true when the canonical branch already carried the
+	// operation before this call.
+	Reconciled bool `json:"reconciled,omitempty"`
+	// ProposalCommit is the prepared change commit that was integrated.
+	ProposalCommit string `json:"proposal_commit,omitempty"`
+	RequestReused  bool   `json:"request_reused,omitempty"`
+}

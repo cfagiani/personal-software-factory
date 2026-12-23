@@ -304,6 +304,21 @@ Steps: `select-baseline` → `revise-root-spec` → `impact-search` →
 - `ack_write` acknowledges one operation after the canonical branch
   confirms it. Replaying an acknowledgment after a lost reply reconciles
   against the recorded Git commit — safe to repeat.
+- `integrate_publication(operation_id, push?, request_id)` closes the
+  publication loop of a repository that publishes through a remote, where
+  `confirm_publication` only pushes the proposal branch and stays pending:
+  it fast-forwards the canonical branch onto the confirmed proposal, pushes
+  the canonical branch (`push: false` integrates locally only) and
+  acknowledges the ledger entry in the same call — no manual merge, push
+  and `ack_write`. The merge is fast-forward only: it never forces, never
+  creates a merge commit and never switches the canonical branch out from
+  under the operator, and it refuses while the canonical worktree is dirty.
+  A canonical that moved ahead by hand fails with `CONFLICT` and leaves
+  canonical, remote and ledger untouched. Re-integrating an operation the
+  canonical already carries (merged by hand, lost acknowledgment, or a
+  local-only repository where confirmation publishes directly) answers
+  from the recorded state instead of merging twice. Unconfirmed operations
+  fail with `PUBLICATION_PENDING` pointing back at `confirm_publication`.
 - Keep one operation ID per logical change set and reuse it on retries.
 
 ## Errors and recovery
@@ -318,7 +333,7 @@ Steps: `select-baseline` → `revise-root-spec` → `impact-search` →
 | `BLOCKED_BY_RUN` | Another active run owns a feature | Pause with an ownership blocker; ask the owner to finish it or transfer explicitly. |
 | `IMPACT_REVIEW_REQUIRED` | Impact candidates await disposition | `record_impact_disposition` for each, then closure. |
 | `CANONICAL_REF_UNAVAILABLE` | Canonical branch unreadable | Fetch/repair the repository; do not retry blindly. |
-| `PUBLICATION_PENDING` | The catalog does not show the publication yet | Confirm the publication on the canonical branch; retry the submit. |
+| `PUBLICATION_PENDING` | The catalog does not show the publication yet | Confirm the publication on the canonical branch — in a remote-backed repository `integrate_publication` confirms and acknowledges in one call; retry the submit. |
 | `CATALOG_ERROR` | A catalog document is malformed | Report the offending paths to the owner; fix the documents. |
 
 Every mutating tool takes a `request_id` and is idempotent: retrying the

@@ -3,6 +3,7 @@ package foreman_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -786,15 +787,17 @@ func TestAckWriteRepinNegativeCases(t *testing.T) {
 		if run.PinnedRevisions["F-job-queue"] != 2 {
 			t.Fatalf("initial pin wrong: %+v", run.PinnedRevisions)
 		}
-		// A body-only edit keeps the pinned revision: the pin must not move.
+		// A frontmatter-only edit keeps the pinned revision: the pin must
+		// not move. (A substantive body edit would breach the direct-edit
+		// contract and confirm would reject it without a revision bump.)
 		rel := filepath.Join(root, "factory", "features", "F-job-queue.md")
 		data, err := os.ReadFile(rel)
 		if err != nil {
 			t.Fatalf("read fixture: %v", err)
 		}
 		edited := strings.Replace(string(data),
-			"Export and import jobs are queued durably and retried on failure.",
-			"Export and import jobs are queued durably, retried on failure and reported.", 1)
+			"title: Job queue with retry support",
+			"title: Job queue with retry support and reporting", 1)
 		prop := mustPropose(t, fm, v1.ProposeChangeInput{
 			ChangeSetID: "cs-nc", OperationID: "op-nc", RunID: run.RunID,
 			ExpectedBaseSHA: testutil.HeadSHA(t, root),
@@ -1286,5 +1289,97 @@ func TestIntegratePublicationCleansIdleRunDir(t *testing.T) {
 	}
 	if _, err := os.Stat(runDir); !os.IsNotExist(err) {
 		t.Errorf("run directory survived the acknowledgment: %v", err)
+	}
+}
+
+// TestConfirmPublicationEnforcesCatalogContract: confirming a change set
+// that flips a feature to implemented without a covering delivery record
+// is rejected with the violation; the well-formed change set (delivery
+// record with a verified commit reachable from canonical) confirms.
+func TestConfirmPublicationEnforcesCatalogContract(t *testing.T) {
+	root, fm := newForemanRepo(t)
+	ctx := context.Background()
+
+	// Canonical carries a fully-specified F-new-seed at revision 1 (the
+	// spec publishes before the implementation does).
+	rel := filepath.Join(root, "factory", "features", "F-new-seed.md")
+	data, err := os.ReadFile(rel)
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	specified := strings.Replace(string(data), "status: draft", "status: fully-specified", 1)
+	specified += "\n## Acceptance criteria\n\n- AC-1: the dashboard shows export counts.\n"
+	testutil.WriteFile(t, root, "factory/features/F-new-seed.md", specified)
+	testutil.CommitAll(t, root, "specify F-new-seed")
+
+	// Flip to implemented without a delivery record: rejected.
+	implemented := strings.Replace(strings.Replace(specified,
+		"status: fully-specified", "status: implemented", 1),
+		"spec_revision: 1\n", "spec_revision: 1\nimplemented_revision: 1\n", 1)
+	prop := mustPropose(t, fm, v1.ProposeChangeInput{
+		ChangeSetID: "cs-con-bad", OperationID: "op-con-bad",
+		ExpectedBaseSHA: testutil.HeadSHA(t, root),
+		Records: []v1.RecordChange{{
+			Path: "factory/features/F-new-seed.md", Content: implemented,
+			ExpectedDigest: digestOfFile(t, rel),
+		}},
+		RequestID: "prop-con-bad",
+	})
+	_, err = fm.ConfirmPublication(ctx, v1.ConfirmPublicationInput{
+		OperationID: "op-con-bad", ChangeDigest: prop.ChangeDigest, RequestID: "conf-con-bad",
+	})
+	if errorCode(t, err) != v1.CodeInvalidRequest {
+		t.Fatalf("expected INVALID_REQUEST for the uncovered implemented flip, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "no delivery record covers") {
+		t.Errorf("error must name the missing delivery evidence: %v", err)
+	}
+	// Nothing reached canonical; the ledger entry stays pending for repair.
+	writes, err := fm.ListPendingWrites(ctx, v1.ListPendingWritesInput{})
+	if err != nil {
+		t.Fatalf("list pending writes: %v", err)
+	}
+	if len(writes.Writes) != 1 || writes.Writes[0].Status != "pending" {
+		t.Errorf("ledger must stay pending after a contract rejection: %+v", writes.Writes)
+	}
+
+	// The well-formed change set — delivery record with a verified commit
+	// reachable from canonical — confirms normally.
+	delivery := fmt.Sprintf(`{
+  "schema_version": 1,
+  "change_id": "CH-777",
+  "features": [
+    {"feature_id": "F-new-seed", "spec_revision": 1, "implemented_revision": 1}
+  ],
+  "verified_commit": %q,
+  "criteria": [
+    {"criterion_id": "AC-1", "outcome": "pass", "evidence": "go test ./..."}
+  ],
+  "evidence": ["docs/reviews/CH-777.md"],
+  "published_at": %q
+}
+`, testutil.HeadSHA(t, root), v1.NowUTC())
+	prop2 := mustPropose(t, fm, v1.ProposeChangeInput{
+		ChangeSetID: "cs-con-good", OperationID: "op-con-good",
+		ExpectedBaseSHA: testutil.HeadSHA(t, root),
+		Records: []v1.RecordChange{
+			{
+				Path: "factory/features/F-new-seed.md", Content: implemented,
+				ExpectedDigest: digestOfFile(t, rel),
+			},
+			{
+				Path: "factory/deliveries/CH-777.json", Content: delivery,
+			},
+		},
+		RequestID: "prop-con-good",
+	})
+	conf, err := fm.ConfirmPublication(ctx, v1.ConfirmPublicationInput{
+		OperationID: "op-con-good", ChangeDigest: prop2.ChangeDigest, RequestID: "conf-con-good",
+	})
+	if err != nil {
+		t.Fatalf("well-formed change set must confirm: %v", err)
+	}
+	if conf.Status != "published" {
+		t.Errorf("confirm status = %q, want published: %+v", conf.Status, conf)
 	}
 }

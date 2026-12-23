@@ -22,6 +22,7 @@ import (
 	"github.com/cfagiani/personal-software-factory/internal/impact"
 	"github.com/cfagiani/personal-software-factory/internal/publication"
 	"github.com/cfagiani/personal-software-factory/internal/runstore"
+	"github.com/cfagiani/personal-software-factory/internal/validate"
 )
 
 // ProposeChange prepares a docs-only change set as a commit in the dedicated
@@ -308,6 +309,14 @@ func (f *Foreman) ConfirmPublication(ctx context.Context, in v1.ConfirmPublicati
 		})
 	}
 
+	// The direct-edit contract guards the door: a change set that breaks
+	// feature transitions, revision bumps or delivery evidence is rejected
+	// before it reaches canonical. The proposal artifacts stay intact for
+	// repair or re-propose.
+	if verr := f.validateProposal(ctx, write, proposalSHA); verr != nil {
+		return v1.ConfirmPublicationOutput{}, verr
+	}
+
 	published, pending, perr := f.pub.Publish(ctx, changeSetID, proposalSHA, baseSHA)
 	if perr != nil {
 		return v1.ConfirmPublicationOutput{}, perr
@@ -334,6 +343,60 @@ func (f *Foreman) confirmResult(ctx context.Context, requestID, runID, hash stri
 		return v1.ConfirmPublicationOutput{}, err
 	}
 	return out, nil
+}
+
+// validateProposal runs the direct-edit contract (validate.Compare) against
+// the proposal commit for change sets that touch feature or delivery
+// records — the records whose contract breaches can brick the catalog or
+// strand implemented features without delivery evidence. Only the
+// violations the change set itself introduces reject the confirmation:
+// pre-existing inconsistencies elsewhere in the canonical tree belong to
+// the factory-validate audit, not to this call, and must never hold a
+// confirmation hostage. On rejection the proposal ref stays intact for
+// repair or re-propose.
+func (f *Foreman) validateProposal(ctx context.Context, write *runstore.PendingWrite, proposalSHA string) error {
+	var paths []string
+	if err := json.Unmarshal([]byte(write.Paths), &paths); err != nil {
+		return nil // no parsable paths; the parse-level checks ran at propose
+	}
+	touched := false
+	for _, p := range paths {
+		if strings.HasPrefix(p, "factory/features/") || strings.HasPrefix(p, "factory/deliveries/") {
+			touched = true
+			break
+		}
+	}
+	if !touched {
+		return nil
+	}
+	res, err := validate.Compare(ctx, f.repo, validate.Options{Proposed: proposalSHA})
+	if err != nil {
+		return err
+	}
+	inSet := make(map[string]bool, len(paths))
+	for _, p := range paths {
+		inSet[p] = true
+	}
+	var rejected []validate.Violation
+	for _, vio := range res.Violations {
+		if inSet[vio.Path] {
+			rejected = append(rejected, vio)
+		}
+	}
+	if len(rejected) == 0 {
+		return nil
+	}
+	msgs := make([]string, 0, len(rejected))
+	for _, vio := range rejected {
+		msgs = append(msgs, vio.Path+": "+vio.Message)
+	}
+	return v1.NewError(v1.CodeInvalidRequest,
+		"the proposed change set violates the catalog contract: %s",
+		strings.Join(msgs, "; ")).
+		WithDetails(map[string]any{
+			"operation_id": write.ID,
+			"violations":   rejected,
+		})
 }
 
 // IntegratePublication closes the publication loop of a confirmed change

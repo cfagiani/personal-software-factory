@@ -871,3 +871,97 @@ func TestIntegratePublicationDivergedCanonicalFailsSafely(t *testing.T) {
 		t.Errorf("ledger must stay pending after a conflict: %+v", writes.Writes)
 	}
 }
+
+// TestConfirmPublicationRejectsContractViolations: the direct-edit contract
+// guards the door — confirming a change set that flips a feature to
+// implemented without a covering delivery record is rejected with the
+// violation, and the well-formed change set (delivery record with a
+// verified commit reachable from canonical) confirms normally.
+func TestConfirmPublicationRejectsContractViolations(t *testing.T) {
+	root := newProjectRepo(t)
+	writeBaseline(t, root, baselineOpts{})
+	// Canonical carries a fully-specified F-alpha at revision 1 before the
+	// implementation does.
+	specifyFeatureFile(t, root, "F-alpha")
+	bin := testutil.BuildFactoryMCP(t)
+	server := startRawServer(t, bin, root)
+
+	alphaRel := filepath.Join("factory", "features", "F-alpha.md")
+	data, err := os.ReadFile(filepath.Join(root, alphaRel))
+	if err != nil {
+		t.Fatalf("read %s: %v", alphaRel, err)
+	}
+	implemented := strings.Replace(strings.Replace(string(data),
+		"status: fully-specified", "status: implemented", 1),
+		"spec_revision: 1\n", "spec_revision: 1\nimplemented_revision: 1\n", 1)
+
+	// Flip to implemented without a delivery record: rejected.
+	prop := callTyped[v1.ProposeChangeOutput](t, server, "propose_change", map[string]any{
+		"change_set_id":     "cs-con-bad",
+		"operation_id":      "op-con-bad",
+		"expected_base_sha": testutil.HeadSHA(t, root),
+		"records": []map[string]any{{
+			"path":            alphaRel,
+			"content":         implemented,
+			"expected_digest": fileDigest(t, filepath.Join(root, alphaRel)),
+		}},
+		"request_id": "prop-con-bad",
+	})
+	rejected := server.call(t, "confirm_publication", map[string]any{
+		"operation_id":  "op-con-bad",
+		"change_digest": prop.ChangeDigest,
+		"request_id":    "conf-con-bad",
+	})
+	if isError, _ := rejected["isError"].(bool); !isError {
+		t.Fatalf("expected the uncovered flip to be rejected: %+v", rejected)
+	}
+	if code := errorCode(t, rejected); code != string(v1.CodeInvalidRequest) {
+		t.Errorf("error code = %s, want INVALID_REQUEST", code)
+	}
+	if !strings.Contains(errorText(t, rejected), "no delivery record covers") {
+		t.Errorf("error must name the missing delivery evidence: %s", errorText(t, rejected))
+	}
+
+	// The well-formed change set — delivery record with a verified commit
+	// reachable from canonical — confirms normally.
+	delivery := fmt.Sprintf(`{
+  "schema_version": 1,
+  "change_id": "CH-778",
+  "features": [
+    {"feature_id": "F-alpha", "spec_revision": 1, "implemented_revision": 1}
+  ],
+  "verified_commit": %q,
+  "criteria": [
+    {"criterion_id": "AC-1", "outcome": "pass", "evidence": "go test ./..."},
+    {"criterion_id": "AC-2", "outcome": "pass", "evidence": "go test ./..."}
+  ],
+  "evidence": ["docs/reviews/CH-778.md"],
+  "published_at": %q
+}
+`, testutil.HeadSHA(t, root), time.Now().UTC().Format(time.RFC3339))
+	prop2 := callTyped[v1.ProposeChangeOutput](t, server, "propose_change", map[string]any{
+		"change_set_id":     "cs-con-good",
+		"operation_id":      "op-con-good",
+		"expected_base_sha": testutil.HeadSHA(t, root),
+		"records": []map[string]any{
+			{
+				"path":            alphaRel,
+				"content":         implemented,
+				"expected_digest": fileDigest(t, filepath.Join(root, alphaRel)),
+			},
+			{
+				"path":    "factory/deliveries/CH-778.json",
+				"content": delivery,
+			},
+		},
+		"request_id": "prop-con-good",
+	})
+	conf := callTyped[v1.ConfirmPublicationOutput](t, server, "confirm_publication", map[string]any{
+		"operation_id":  "op-con-good",
+		"change_digest": prop2.ChangeDigest,
+		"request_id":    "conf-con-good",
+	})
+	if conf.Status != "published" {
+		t.Fatalf("well-formed change set must confirm: %+v", conf)
+	}
+}

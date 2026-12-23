@@ -299,6 +299,15 @@ Steps: `select-baseline` → `revise-root-spec` → `impact-search` →
   digests you captured as `record_digests` (path → digest): when they
   disagree with the ledger, the mismatch error names the differing record
   paths with both digests instead of leaving you to diff by hand.
+- `confirm_publication` also enforces the direct-edit contract against the
+  change set's own records before anything reaches canonical: feature
+  status transitions, revision bumps for substantive body edits, and
+  delivery evidence for implemented features (a covering delivery record
+  whose verified commit is reachable from canonical). A violating change
+  set is rejected with `INVALID_REQUEST` listing the violations; the
+  proposal stays intact for repair or re-propose. Inconsistencies that
+  pre-exist elsewhere in the catalog never block a confirmation —
+  `factory-validate` remains the whole-tree audit tool.
 - Link every publication that belongs to a run with `run_id` so run cleanup
   and ledger checks can find it.
 - `ack_write` acknowledges one operation after the canonical branch

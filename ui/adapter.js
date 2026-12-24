@@ -132,6 +132,20 @@ const FactoryAdapter = (() => {
     }
   }
 
+  // Host theming: the host's light/dark choice overrides the system setting,
+  // and its CSS variables (--color-*, --font-*) feed styles.css. Later
+  // updates are partial, so absent fields are left as they are.
+  function applyHostContext(context) {
+    const root = document.documentElement;
+    if (context.theme === "light" || context.theme === "dark") {
+      root.style.colorScheme = context.theme;
+    }
+    const variables = (context.styles && context.styles.variables) || {};
+    for (const [name, value] of Object.entries(variables)) {
+      if (name.startsWith("--") && value) root.style.setProperty(name, value);
+    }
+  }
+
   // Size reporting: the host sizes its container from these notifications.
   let resizeFrame = 0;
   function reportSize() {
@@ -148,6 +162,7 @@ const FactoryAdapter = (() => {
 
   async function connectMcp(appName) {
     window.addEventListener("message", onMessage);
+    on("ui/notifications/host-context-changed", applyHostContext);
     // The handshake first; the host must not send anything before it sees
     // ui/notifications/initialized, and tool-input/tool-result may arrive
     // right after it.
@@ -159,6 +174,7 @@ const FactoryAdapter = (() => {
     state.hostInfo = result.hostInfo || null;
     state.hostCapabilities = result.hostCapabilities || {};
     state.hostContext = result.hostContext || {};
+    applyHostContext(state.hostContext);
     notify("ui/notifications/initialized");
 
     if (typeof ResizeObserver !== "undefined") {

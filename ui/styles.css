@@ -1,27 +1,31 @@
 /* Factory view styles: shared by the board, run detail and catalog pages.
-   Every color falls back to a built-in value so the page reads well both
-   inside an MCP Apps host (which may provide --color-* theme variables) and
-   in the standalone dashboard. States are marked with text and symbols, not
-   color alone. */
+   The theme follows the system (color-scheme + light-dark(), no script).
+   Inside an MCP Apps host, the host's theme and --color-* variables take
+   precedence. States are marked with text and symbols, not color alone. */
 
 :root {
-  --bg: var(--color-background-primary, #ffffff);
-  --bg-soft: var(--color-background-secondary, #f6f7f9);
-  --bg-raised: var(--color-background-tertiary, #eef0f3);
-  --text: var(--color-text-primary, #16181d);
-  --text-dim: var(--color-text-secondary, #5b616c);
-  --text-faint: var(--color-text-tertiary, #8a9099);
-  --border: var(--color-border-primary, #d7dae0);
-  --border-soft: var(--color-border-secondary, #e6e8ec);
-  --accent: var(--color-background-info, #2563eb);
-  --danger: var(--color-text-danger, #b42318);
-  --danger-bg: var(--color-background-danger, #fef3f2);
-  --ok: var(--color-text-success, #16794c);
-  --ok-bg: var(--color-background-success, #ecfdf3);
-  --warn: var(--color-text-warning, #b54708);
-  --warn-bg: var(--color-background-warning, #fffaeb);
+  color-scheme: light dark;
+
+  --bg: var(--color-background-primary, light-dark(#f7f8fa, #0f1115));
+  --surface: var(--color-background-secondary, light-dark(#ffffff, #171a21));
+  --bg-raised: var(--color-background-tertiary, light-dark(#eef0f4, #232833));
+  --text: var(--color-text-primary, light-dark(#16181d, #e7e9ee));
+  --text-dim: var(--color-text-secondary, light-dark(#555b66, #a7aebb));
+  --text-faint: var(--color-text-tertiary, light-dark(#6b7280, #858d9b));
+  --border: var(--color-border-primary, light-dark(#d5d9e0, #353b47));
+  --border-soft: var(--color-border-secondary, light-dark(#e6e8ec, #262b35));
+  --accent: var(--color-text-info, light-dark(#1d5bd6, #7aa7ff));
+  --accent-bg: var(--color-background-info, light-dark(#eef4ff, #17233d));
+  --danger: var(--color-text-danger, light-dark(#b42318, #ff8a80));
+  --danger-bg: var(--color-background-danger, light-dark(#fef3f2, #361a19));
+  --ok: var(--color-text-success, light-dark(#14704a, #5fd39b));
+  --ok-bg: var(--color-background-success, light-dark(#ecfdf3, #10291e));
+  --warn: var(--color-text-warning, light-dark(#a44c07, #f5b556));
+  --warn-bg: var(--color-background-warning, light-dark(#fffaeb, #312411));
   --font: var(--font-sans, system-ui, -apple-system, "Segoe UI", sans-serif);
   --mono: var(--font-mono, ui-monospace, "SF Mono", Menlo, monospace);
+  --radius: 10px;
+  --shadow: 0 1px 2px light-dark(rgba(16, 24, 40, 0.06), rgba(0, 0, 0, 0.4));
 }
 
 * { box-sizing: border-box; }
@@ -36,29 +40,34 @@ html, body {
   line-height: 1.45;
 }
 
-body { padding: 12px 14px 20px; }
+body {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 20px 20px 32px;
+}
 
 h1 {
-  font-size: 16px;
-  font-weight: 600;
+  font-size: 20px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
   margin: 0;
 }
 
 h2 {
   font-size: 13px;
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
   color: var(--text-dim);
-  margin: 18px 0 6px;
+  margin: 24px 0 8px;
 }
 
 #topbar {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-soft);
 }
 
 #subtitle {
@@ -73,17 +82,21 @@ h2 {
 button {
   font: inherit;
   color: var(--text);
-  background: var(--bg-soft);
+  font-size: 13px;
+  background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 3px 10px;
+  border-radius: 7px;
+  padding: 4px 12px;
+  box-shadow: var(--shadow);
   cursor: pointer;
+  transition: background-color 0.12s, border-color 0.12s;
 }
 
 button:hover { background: var(--bg-raised); }
 button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 button:disabled { color: var(--text-faint); cursor: default; }
-button.primary { border-color: var(--accent); color: var(--accent); }
+button.primary { border-color: var(--accent); color: var(--accent); background: var(--accent-bg); font-weight: 600; }
+button.primary:hover { background: var(--bg-raised); }
 
 #status {
   font-size: 12px;
@@ -101,7 +114,7 @@ button.primary { border-color: var(--accent); color: var(--accent); }
   border-radius: 8px;
   padding: 10px 12px;
   margin: 10px 0;
-  background: var(--bg-soft);
+  background: var(--surface);
 }
 
 .banner.error { border-color: var(--danger); background: var(--danger-bg); }
@@ -118,50 +131,57 @@ button.primary { border-color: var(--accent); color: var(--accent); }
 }
 
 .counts {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin: 10px 0 4px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
+  margin: 12px 0 4px;
 }
 
 .count {
-  background: var(--bg-soft);
+  background: var(--surface);
   border: 1px solid var(--border-soft);
-  border-radius: 8px;
-  padding: 6px 10px;
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 10px 14px;
   font-size: 12px;
+  color: var(--text-dim);
 }
 
-.count b { font-size: 15px; display: block; }
+.count b { font-size: 24px; line-height: 1.2; display: block; color: var(--text); }
 .count.blocked b { color: var(--danger); }
 .count.active b { color: var(--accent); }
 .count.recent b { color: var(--ok); }
 
 table.runs, table.features {
   width: 100%;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   font-size: 13px;
+  background: var(--surface);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
 }
 
 table.runs th, table.features th {
   text-align: left;
   font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
   color: var(--text-faint);
   font-weight: 600;
-  padding: 4px 8px 4px 0;
-  border-bottom: 1px solid var(--border);
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-soft);
 }
 
 table.runs td, table.features td {
-  padding: 7px 8px 7px 0;
+  padding: 10px 12px;
   border-bottom: 1px solid var(--border-soft);
   vertical-align: top;
 }
 
+table.runs tbody tr:last-child td, table.features tbody tr:last-child td { border-bottom: 0; }
+
 .run-row { cursor: default; }
-.run-row:hover { background: var(--bg-soft); }
+.run-row:hover, table.features tbody tr:hover { background: var(--bg-raised); }
 
 .mono { font-family: var(--mono); font-size: 12px; }
 .dim { color: var(--text-dim); }
@@ -178,7 +198,7 @@ table.runs td, table.features td {
   white-space: nowrap;
 }
 
-.badge.active { color: var(--accent); border-color: var(--accent); }
+.badge.active { color: var(--accent); border-color: var(--accent); background: var(--accent-bg); }
 .badge.paused, .badge.blocked { color: var(--danger); border-color: var(--danger); background: var(--danger-bg); }
 .badge.completed { color: var(--ok); border-color: var(--ok); background: var(--ok-bg); }
 .badge.cancelled { color: var(--text-dim); }
@@ -206,7 +226,7 @@ table.runs td, table.features td {
   color: var(--accent);
   border-color: var(--accent);
   font-weight: 700;
-  background: var(--bg-soft);
+  background: var(--accent-bg);
 }
 
 .blocker {
@@ -226,6 +246,15 @@ table.runs td, table.features td {
   gap: 2px 12px;
   font-size: 13px;
   margin: 8px 0;
+}
+
+.kv {
+  background: var(--surface);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 12px 16px;
+  gap: 6px 20px;
 }
 
 .kv dt { color: var(--text-dim); }
@@ -267,6 +296,8 @@ table.runs td, table.features td {
 }
 
 #prompt-dialog textarea {
+  color: var(--text);
+  background: var(--bg);
   width: 100%;
   height: 120px;
   font-family: var(--mono);
@@ -281,7 +312,10 @@ table.runs td, table.features td {
 .row-actions { display: flex; gap: 4px; flex-wrap: wrap; }
 
 @media (max-width: 560px) {
+  body { padding: 12px 12px 24px; }
   table.runs thead { display: none; }
-  table.runs td { display: block; border: none; padding: 2px 0; }
-  .run-row { display: block; border-bottom: 1px solid var(--border); padding: 6px 0; }
+  table.runs, table.runs tbody, table.runs td { display: block; }
+  table.runs td { border: none; padding: 2px 12px; }
+  .run-row { display: block; border-bottom: 1px solid var(--border-soft); padding: 8px 0; }
+  .run-row:last-child { border-bottom: 0; }
 }

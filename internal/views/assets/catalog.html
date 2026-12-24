@@ -562,9 +562,9 @@ const FactoryAdapter = (() => {
 
 /* Factory view shared frontend layer: safe DOM building, the loading /
    empty / error / stale states, timestamps, status labels, the action
-   path (in-place drill-down, host message, copy-prompt fallback) and the
-   start() orchestrator that binds a page definition to whichever adapter
-   is active.
+   path (in-place view navigation, host message, copy-prompt fallback) and
+   the start() orchestrator that binds a page definition to whichever
+   adapter is active.
 
    Every dynamic string enters the DOM through textContent (h() below), so
    feature titles, blocker messages, event text and repository paths are
@@ -652,6 +652,25 @@ const FactoryUI = (() => {
   function monoID(id) {
     return h("span", { class: "mono", title: id, text: shortID(id) });
   }
+
+  // The three view models, keyed by view name: how to fetch each one, how
+  // to render it and what to call it. Pages link between views — in place
+  // through host-proxied read-only tool calls in MCP Apps mode, by URL in
+  // the dashboard — so any open view is a doorway to the others.
+  const VIEWS = {
+    board: {
+      tool: "show_board", payloadKey: "board", render: renderBoard,
+      title: "Factory board", url: "/ui/board.html",
+    },
+    run: {
+      tool: "show_run", payloadKey: "run", render: renderRun,
+      title: "Factory run", url: "/ui/run.html",
+    },
+    catalog: {
+      tool: "show_catalog", payloadKey: "catalog", render: renderCatalog,
+      title: "Factory catalog", url: "/ui/catalog.html",
+    },
+  };
 
   // --- states ----------------------------------------------------------------
 
@@ -765,17 +784,17 @@ const FactoryUI = (() => {
   }
 
   // navRun opens one run's detail view. The dashboard navigates by URL; in
-  // an MCP Apps host the page drills down in place when the host can proxy
-  // tool calls (serverTools) and the page declares a detail view, falling
-  // back to asking the agent only when that is unavailable or fails.
+  // an MCP Apps host the page opens the view in place when the host can
+  // proxy tool calls (serverTools), falling back to asking the agent only
+  // when that is unavailable or fails.
   function navRun(runID, ctx) {
     if (FactoryAdapter.state.mode === "dashboard") {
       window.location.href = "/ui/run.html?run=" + encodeURIComponent(runID);
       return;
     }
     const caps = FactoryAdapter.state.hostCapabilities;
-    if (ctx && ctx.openDetail && caps && caps.serverTools) {
-      ctx.openDetail(runID).catch((err) => {
+    if (ctx && ctx.openView && caps && caps.serverTools) {
+      ctx.openView("run", { run_id: runID }).catch((err) => {
         console.warn("in-place run view failed:", err && err.message);
         toast("Could not open the run view in place — asking the agent instead.");
         sendAction(runPrompt(runID));
@@ -790,6 +809,8 @@ const FactoryUI = (() => {
   // start binds one page definition to the active adapter:
   //   page.name, page.title, page.tool (MCP tool), page.endpoint (dashboard),
   //   page.payloadKey (view key inside the structured content),
+  //   page.viewName (key into the shared VIEWS registry),
+  //   page.nav (sibling view names to link in the nav bar),
   //   page.render(container, view, ctx), page.emptyMessage(view),
   //   page.refreshArgs(ctx) (tool arguments for refresh), page.onArgs(args).
   function start(page) {
@@ -803,11 +824,16 @@ const FactoryUI = (() => {
       refresh: () => {},
     };
 
-    // Drill-down state (MCP Apps mode): the last main-view payload, the
-    // open detail (if any) and its back button.
-    let mainView = null;
-    let detail = null;
+    // The open-view stack: the last entry is what is displayed. A page opens
+    // other views on top of its own (a run from the board's rows, another
+    // view from the nav bar); Back pops, and a fresh main-view result resets
+    // the stack to that view alone.
+    const viewName = page.viewName;
+    let stack = [];
     let backBtn = null;
+    const navButtons = new Map();
+
+    function current() { return stack[stack.length - 1] || null; }
 
     function setTitle(text) {
       document.title = text;
@@ -815,6 +841,23 @@ const FactoryUI = (() => {
       if (titleEl) titleEl.textContent = text;
     }
     setTitle(page.title);
+
+    // Nav bar: links to the sibling views. Both modes get them; the dashboard
+    // follows the link by URL, MCP Apps hosts open the view in place when
+    // they proxy tool calls.
+    if (page.nav) {
+      for (const name of page.nav) {
+        const def = VIEWS[name];
+        const label = def.title.replace(/^Factory /, "");
+        const btn = h("button", {
+          text: label.charAt(0).toUpperCase() + label.slice(1),
+          title: "Open " + def.title,
+        });
+        btn.addEventListener("click", () => navigate(name));
+        navButtons.set(name, btn);
+        topActions.append(btn);
+      }
+    }
 
     let pollTimer = 0;
     let failures = 0;
@@ -840,39 +883,63 @@ const FactoryUI = (() => {
       return btn;
     }
 
-    // fetchDetail loads one run's detail through the host-proxied tools/call
-    // path (read-only). Plugin mode resolves the repo per call, so the
-    // selector is carried over from the main tool call's arguments when the
-    // host provided one.
-    async function fetchDetail(runID) {
-      const args = { run_id: runID };
-      if (ctx.args && typeof ctx.args.repo === "string" && ctx.args.repo) args.repo = ctx.args.repo;
-      const result = await FactoryAdapter.callTool(page.detail.tool, args);
+    // fetchView loads one view's payload through the host-proxied
+    // tools/call path (read-only). Plugin mode resolves the repo per call,
+    // so the selector is carried over from the main tool call's arguments
+    // when the host provided one.
+    async function fetchView(name, extraArgs) {
+      const def = VIEWS[name];
+      const args = Object.assign({}, extraArgs || null);
+      if (typeof ctx.args.repo === "string" && ctx.args.repo) args.repo = ctx.args.repo;
+      const result = await FactoryAdapter.callTool(def.tool, args);
       if (!result) throw new Error("the host returned no result");
       if (result.isError) throw new Error(resultErrorMessage(result));
       const payload = result.structuredContent || result;
-      const view = payload && payload[page.detail.payloadKey];
-      if (!view) throw new Error("the result carried no " + page.detail.payloadKey + " payload");
+      const view = payload && payload[def.payloadKey];
+      if (!view) throw new Error("the result carried no " + def.payloadKey + " payload");
       return view;
     }
 
-    // resetDetailUI drops the detail state and its chrome without re-rendering
-    // anything; renderPayload uses it when a fresh main result arrives.
-    function resetDetailUI() {
-      detail = null;
-      if (backBtn) { backBtn.remove(); backBtn = null; }
-      setTitle(page.title);
+    function titleFor(entry) {
+      return entry.name === viewName ? page.title : VIEWS[entry.name].title;
     }
 
-    // closeDetail is the back action: return to the last main-view payload.
-    function closeDetail() {
-      if (!detail) return;
-      resetDetailUI();
-      if (mainView) renderViewInto(mainView, page.render);
-      else ctx.refresh();
+    // syncNav reflects the stack in the chrome: the nav button of the view
+    // currently on top is disabled, a Back button appears once anything is
+    // stacked, and the title names the displayed view.
+    function syncNav() {
+      const top = current();
+      for (const [name, btn] of navButtons) btn.disabled = !!top && top.name === name;
+      if (stack.length > 1 && !backBtn) {
+        backBtn = h("button", { text: "← Back" });
+        backBtn.addEventListener("click", () => popView());
+        topActions.prepend(backBtn);
+      } else if (stack.length <= 1 && backBtn) {
+        backBtn.remove();
+        backBtn = null;
+      }
+      if (backBtn) backBtn.title = "Back to " + titleFor(stack[stack.length - 2]);
+      setTitle(top ? titleFor(top) : page.title);
     }
 
-    // renderViewInto paints one view payload (main or detail) into the
+    // pushView fetches one view and puts it on top of the stack.
+    async function pushView(name, extraArgs) {
+      const view = await fetchView(name, extraArgs);
+      stack.push({ name, view, runID: extraArgs && extraArgs.run_id });
+      syncNav();
+      renderViewInto(view, VIEWS[name].render);
+    }
+
+    // popView is the Back action: return to the previous stack entry.
+    function popView() {
+      if (stack.length <= 1) return;
+      stack.pop();
+      const top = current();
+      syncNav();
+      renderViewInto(top.view, VIEWS[top.name].render);
+    }
+
+    // renderViewInto paints one view payload (main or stacked) into the
     // container and updates the shared chrome: subtitle, stale note, status.
     function renderViewInto(view, renderFn) {
       ctx.view = view;
@@ -903,16 +970,44 @@ const FactoryUI = (() => {
 
     function renderPayload(payload) {
       // A fresh main-view result is the host re-issuing the main tool call:
-      // it replaces any open detail.
-      resetDetailUI();
+      // it replaces any open views and resets the stack.
+      stack = [];
       const view = payload && payload[page.payloadKey];
       if (!view) {
+        syncNav();
         showStateWithRetry(container, "error",
           "The response carried no " + page.payloadKey + " payload.", ctx.refresh);
         return;
       }
-      mainView = view;
+      stack = [{ name: viewName, view }];
+      syncNav();
       renderViewInto(view, page.render);
+    }
+
+    // navigate switches the displayed view: in dashboard mode it follows the
+    // view's URL (the page reloads on its own endpoint); in MCP Apps mode it
+    // pushes the view onto the stack when the host proxies tool calls, and
+    // falls back to asking the agent when it does not.
+    function navigate(name) {
+      const def = VIEWS[name];
+      if (!def) return;
+      if (ctx.mode === "dashboard") {
+        window.location.href = def.url;
+        return;
+      }
+      const caps = FactoryAdapter.state.hostCapabilities;
+      if (!caps || !caps.serverTools) {
+        // Without the tool-proxying capability there is no in-view data
+        // path: ask the agent to run the view's tool, the host then feeds
+        // the result back through the normal tool-result channel.
+        sendAction("Please call " + def.tool + " and show the result.");
+        return;
+      }
+      pushView(name).catch((err) => {
+        console.warn("in-place view switch failed:", err && err.message);
+        toast("Could not open " + def.title + " in place — asking the agent instead.");
+        sendAction("Please call " + def.tool + ".");
+      });
     }
 
     function renderToolResult(result) {
@@ -950,12 +1045,13 @@ const FactoryUI = (() => {
 
       ctx.refresh = async () => {
         try {
-          if (detail) {
-            // While a detail is open, Refresh re-fetches it through the
-            // same proxied tools/call path.
-            const view = await fetchDetail(detail.runID);
-            detail.view = view;
-            renderViewInto(view, page.detail.render);
+          if (stack.length > 1) {
+            // While a stacked view is open, Refresh re-fetches that view
+            // through the same proxied tools/call path.
+            const top = current();
+            const args = top.runID ? { run_id: top.runID } : null;
+            top.view = await fetchView(top.name, args);
+            renderViewInto(top.view, VIEWS[top.name].render);
             return;
           }
           renderToolResult(await FactoryAdapter.callTool(page.tool, page.refreshArgs ? page.refreshArgs(ctx) : ctx.args));
@@ -964,21 +1060,10 @@ const FactoryUI = (() => {
         }
       };
 
-      // Pages that declare a detail view can open it in place: the data
-      // comes from a read-only tools/call proxied by the host, so opening
-      // a run needs no conversation round-trip.
-      if (page.detail) {
-        ctx.openDetail = async (runID) => {
-          const view = await fetchDetail(runID);
-          detail = { runID, view };
-          setTitle(page.detail.title || "Factory run");
-          if (backBtn) backBtn.remove();
-          backBtn = h("button", { text: "← Back", title: "Back to " + page.title.toLowerCase() });
-          backBtn.addEventListener("click", () => closeDetail());
-          topActions.prepend(backBtn);
-          renderViewInto(view, page.detail.render);
-        };
-      }
+      // ctx.openView opens another view in place: the data comes from a
+      // read-only tools/call proxied by the host, so navigating needs no
+      // conversation round-trip.
+      ctx.openView = (name, extraArgs) => pushView(name, extraArgs);
 
       FactoryAdapter.connectMcp(page.name).then(() => {
         const host = FactoryAdapter.state.hostInfo;
@@ -1406,7 +1491,8 @@ const FactoryUI = (() => {
 })();
 
 /* Catalog page: binds the catalog overview to whichever adapter is active.
-   The only action asks the agent to start a run for a buildable feature. */
+   The nav bar links to the board; the only state-changing action asks the
+   agent to start a run for a buildable feature. */
 "use strict";
 
 FactoryUI.start({
@@ -1415,6 +1501,8 @@ FactoryUI.start({
   tool: "show_catalog",
   endpoint: "/api/catalog",
   payloadKey: "catalog",
+  viewName: "catalog",
+  nav: ["board"],
   render: FactoryUI.renderCatalog,
 });
 

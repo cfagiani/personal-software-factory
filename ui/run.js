@@ -12,6 +12,8 @@
     tool: "show_run",
     endpoint: "/api/run",
     payloadKey: "run",
+    viewName: "run",
+    nav: ["board", "catalog"],
     render: FactoryUI.renderRun,
     onArgs: (args) => {
       if (args && typeof args.run_id === "string" && args.run_id) runID = args.run_id;

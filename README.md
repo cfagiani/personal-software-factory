@@ -58,9 +58,11 @@ and delivered three ways from the same model:
   `_meta.ui.resourceUri` points at a `ui://factory/*.html` resource (MIME
   `text/html;profile=mcp-app`), a fully self-contained single-file page
   that loads nothing from the network. Navigating between views is direct:
-  on the board, "Show run" fetches the run detail through a host-proxied
-  read-only `show_run` call (the `serverTools` capability) and renders it
-  in the same view, with a back button. Only actions that change factory
+  every view carries a nav bar to its siblings (board ↔ catalog, run →
+  board/catalog), and the board's "Show run" opens the run detail — each
+  fetched through a host-proxied read-only tool call (the `serverTools`
+  capability) and rendered in the same view, with a back button. The
+  dashboard follows the same links by URL. Only actions that change factory
   state (continue a run, build a feature) ask the host conversation to
   call the workflow tools — a view never mutates state itself, and hosts
   without the tool-proxying capability fall back to the agent-prompt path.

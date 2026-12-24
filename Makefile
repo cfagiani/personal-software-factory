@@ -7,11 +7,15 @@ LDFLAGS := -s -w
 
 PREFIX ?= $(HOME)/.local
 
-.PHONY: build test race vet tidy release plugins install clean
+.PHONY: build test race vet tidy ui release plugins install clean
 
 ## build: compile the factory MCP server into bin/
 build:
 	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/$(BIN) ./cmd/factory-mcp
+
+## ui: bundle the ui/ page sources into the committed single-file view assets
+ui:
+	$(GO) run ./cmd/factory-ui
 
 ## test: run the full test suite
 test:

@@ -27,9 +27,9 @@ func startProjectRun(t *testing.T, server *rawServer, requestID string) v1.Start
 func startProjectRunV1(t *testing.T, server *rawServer, requestID string) v1.StartRunOutput {
 	t.Helper()
 	return callTyped[v1.StartRunOutput](t, server, "start_run", map[string]any{
-		"workflow_key":      "project-definition",
-		"workflow_version":  1,
-		"request_id":        requestID,
+		"workflow_key":     "project-definition",
+		"workflow_version": 1,
+		"request_id":       requestID,
 	})
 }
 
@@ -86,10 +86,10 @@ func approveStep(t *testing.T, server *rawServer, runID, stepID string) {
 	}
 	blockerID := blocked.Blockers[0].ID
 	resolved := callTyped[v1.ResolveBlockerOutput](t, server, "resolve_blocker", map[string]any{
-		"run_id":      runID,
-		"blocker_id":  blockerID,
-		"resolution":  "owner approved the discovery results explicitly",
-		"request_id":  "resolve-" + stepID,
+		"run_id":     runID,
+		"blocker_id": blockerID,
+		"resolution": "owner approved the discovery results explicitly",
+		"request_id": "resolve-" + stepID,
 	})
 	if resolved.RunStatus != v1.RunActive {
 		t.Fatalf("run did not resume after the approval: %+v", resolved)
@@ -132,7 +132,7 @@ func interviewWalk(t *testing.T, server *rawServer, runID string) {
 		path, digest := checkpointDiscovery(t, server, runID, p.file, p.content, "checkpoint-"+p.file, claim.Generation)
 		callTyped[v1.SubmitResultOutput](t, server, "submit_result", map[string]any{
 			"run_id": runID, "step_id": p.interview, "generation": claim.Generation,
-			"outputs": map[string]any{p.pathKey: path, p.digestKey: digest},
+			"outputs":    map[string]any{p.pathKey: path, p.digestKey: digest},
 			"request_id": "submit-" + p.interview,
 		})
 		approveStep(t, server, runID, p.review)

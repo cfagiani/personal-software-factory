@@ -80,13 +80,39 @@ instead of guessing at catalog content.
 
 | User request | Tool sequence |
 |---|---|
+| "What's the status?" / "what needs attention?" | `show_board`: summarize blocked runs first, then active, then recent. |
+| "Show me run X" / "how is run X doing?" | Resolve X via `find_runs` when ambiguous, then `show_run` for the full picture. |
 | "List all unimplemented features" | `list_features` with preset `unimplemented` on canonical. Group by status; show IDs, titles and spec revisions; include drafts. Report catalog errors distinctly from zero matches. |
-| "What can I build now?" | `list_features` with preset `ready`; then `get_context` to mark unmet prerequisites (`depends_on`), ownership conflicts (live claims) and open blockers. |
+| "What can I build now?" | `show_catalog` for the buildable verdict with unmet dependencies and live claims; `list_features` with preset `ready` plus `get_context` when you need the query-level detail. |
 | "Define this project" | `start_run` workflow `project-definition`, then walk its steps. |
 | "Build feature X" | Resolve X unambiguously (`list_features`/`get_record`). A draft routes to definition first. Then `start_run` workflow `feature-implementation` for X. |
 | "Revise behavior X to Y" | `start_run` workflow `feature-revision` for the root feature. Present the proposed root diff, impacted specs and blockers for review before coordinated planning. |
 | "Continue in this worktree" | `find_runs` filtered by worktree and status active/paused; reconcile pending writes (`list_pending_writes`, `ack_write`); claim the current step and continue. Ask the user to pick by ID when several runs match. |
 | "What else did this revision change?" | `get_run` + `get_context`: root feature, dependent revisions, implementation-only repairs, unaffected dispositions, integration SHA, outstanding work. |
+
+## Views
+
+`show_board`, `show_run` and `show_catalog` are read-only presentation
+tools: each returns Markdown text plus structured content describing the
+current state, and MCP Apps–capable hosts render the same data as an
+embedded view. They never change state, and every call carries `repo` like
+every other tool.
+
+- Call `show_board` when the user asks for the overall status — what is
+  blocked, what is in flight, what finished recently.
+- Call `show_run` for one specific run: when the user asks for its detail,
+  at approval and blocker gates where the owner needs the full picture
+  (steps, blockers, verification, pending writes), or after resuming a run
+  to re-orient.
+- Call `show_catalog` when the user asks what can be built or for feature
+  status: every feature with its lifecycle state, unmet dependencies,
+  active claims and the buildable verdict.
+- Do not call a `show_*` tool after every workflow step: the step tools
+  already report what advanced. Views answer presentation questions, not
+  workflow transitions.
+- Never assume the client renders a view. Interpret the returned Markdown
+  as the canonical fallback and answer from it; the embedded view and the
+  local dashboard present the same data and add nothing beyond it.
 
 ## Run mechanics
 

@@ -13,6 +13,33 @@ of a clone share their run state through the Git common directory, which
 lives in the repository — installing, updating or uninstalling the plugin
 never touches run state.
 
+## View support matrix
+
+The `show_board`, `show_run` and `show_catalog` tools work with every
+client: each returns a Markdown text block plus a structured payload, so a
+host that ignores the UI metadata still gets a fully usable view. Embedded
+MCP Apps rendering is an optional layer on top. This matrix records what
+has actually been verified per host.
+
+| Host | Version | Packaging route | MCP Apps rendering | View→server calls | Message actions | Text fallback |
+|---|---|---|---|---|---|---|
+| Claude Code | 2.1.233 | plugin | n/a — text-only by design | n/a | n/a (copy-prompt only) | tested (protocol) |
+| OpenCode | 2.4.5 | plugin | not verified | not verified | not verified | tested (protocol) |
+| Codex | unverified | plugin | not verified | not verified | not verified | tested (protocol) |
+
+"Tested (protocol)" means the integration suite drives the real
+`factory-mcp` server over stdio and asserts the Markdown content and the
+structured payload — the same path a text-only client takes. MCP Apps
+rendering, view→server refresh calls and message actions require a real
+MCP Apps host; they are **not verified against a desktop host yet** and are
+marked accordingly. Until a host is verified, the Markdown text remains the
+canonical view.
+
+The local dashboard (`factory-mcp dashboard --dir <repo>`) is a separate
+loopback-only presentation path that serves the same pages and JSON
+payloads directly to a browser; it is not an MCP host and is covered by its
+own tests.
+
 ## Building the packages
 
 ```sh
@@ -28,6 +55,12 @@ each host reads its package from `dist/plugins/` in place.
 Verified against Claude Code 2.1.233 (December 11, 2026): marketplace
 validation, install, connection, uninstall and reinstall at a higher
 version all pass with a temporary config directory.
+
+Claude stays a text-only client by design: there is no Claude-specific
+MCP Apps package, second server entry or UI-only configuration. The
+`show_board`, `show_run` and `show_catalog` tools deliver their views to
+Claude as Markdown text (plus structured content), through the same
+plugin installation as every other tool.
 
 ### Install
 
@@ -73,8 +106,10 @@ repositories and their run state are untouched.
 ## OpenCode
 
 Verified against OpenCode v2.4.5 (December 11, 2026): plugin load from an
-absolute config path, the 19-tool MCP server, the skill and the five
-commands, and removal — all with an isolated config directory.
+absolute config path, the MCP server, the skill and the five
+commands, and removal — all with an isolated config directory. The tool
+surface has grown since that verification; see the view support matrix
+above for the current state.
 
 ### Install
 
@@ -107,7 +142,7 @@ opencode api GET /api/command   # /factory-list /factory-start /factory-revise
 
 Note: `opencode mcp list` shows config-declared servers only, not the one
 the plugin registers; use the API or the service log
-(`mcp connected server=factory tools=20`) instead.
+(`mcp connected server=factory tools=25`) instead.
 
 ### Update and uninstall
 

@@ -76,6 +76,8 @@ func New(svc *Services) *sdk.Server {
 	registerConfigureProject(server, svc)
 	registerCatalogTools(server, svc)
 	registerRunTools(server, svc)
+	registerViewTools(server, svc)
+	registerViewResources(server)
 	return server
 }
 

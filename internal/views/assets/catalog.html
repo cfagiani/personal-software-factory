@@ -1,0 +1,1423 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Factory catalog</title>
+<style>
+/* Factory view styles: shared by the board, run detail and catalog pages.
+   Every color falls back to a built-in value so the page reads well both
+   inside an MCP Apps host (which may provide --color-* theme variables) and
+   in the standalone dashboard. States are marked with text and symbols, not
+   color alone. */
+
+:root {
+  --bg: var(--color-background-primary, #ffffff);
+  --bg-soft: var(--color-background-secondary, #f6f7f9);
+  --bg-raised: var(--color-background-tertiary, #eef0f3);
+  --text: var(--color-text-primary, #16181d);
+  --text-dim: var(--color-text-secondary, #5b616c);
+  --text-faint: var(--color-text-tertiary, #8a9099);
+  --border: var(--color-border-primary, #d7dae0);
+  --border-soft: var(--color-border-secondary, #e6e8ec);
+  --accent: var(--color-background-info, #2563eb);
+  --danger: var(--color-text-danger, #b42318);
+  --danger-bg: var(--color-background-danger, #fef3f2);
+  --ok: var(--color-text-success, #16794c);
+  --ok-bg: var(--color-background-success, #ecfdf3);
+  --warn: var(--color-text-warning, #b54708);
+  --warn-bg: var(--color-background-warning, #fffaeb);
+  --font: var(--font-sans, system-ui, -apple-system, "Segoe UI", sans-serif);
+  --mono: var(--font-mono, ui-monospace, "SF Mono", Menlo, monospace);
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+body { padding: 12px 14px 20px; }
+
+h1 {
+  font-size: 16px;
+  font-weight: 600;
+  margin: 0;
+}
+
+h2 {
+  font-size: 13px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-dim);
+  margin: 18px 0 6px;
+}
+
+#topbar {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+#subtitle {
+  color: var(--text-dim);
+  font-size: 12px;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+
+#topactions { display: flex; gap: 6px; flex-wrap: wrap; }
+
+button {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 10px;
+  cursor: pointer;
+}
+
+button:hover { background: var(--bg-raised); }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+button:disabled { color: var(--text-faint); cursor: default; }
+button.primary { border-color: var(--accent); color: var(--accent); }
+
+#status {
+  font-size: 12px;
+  color: var(--text-dim);
+  margin: 8px 0;
+  min-height: 1em;
+}
+
+#status .dot { font-size: 10px; vertical-align: 1px; }
+#status.error { color: var(--danger); }
+#status.stale { color: var(--warn); }
+
+.banner {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin: 10px 0;
+  background: var(--bg-soft);
+}
+
+.banner.error { border-color: var(--danger); background: var(--danger-bg); }
+.banner.warn { border-color: var(--warn); background: var(--warn-bg); }
+.banner .title { font-weight: 600; margin-bottom: 4px; }
+
+.state {
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  padding: 18px 14px;
+  color: var(--text-dim);
+  text-align: center;
+  margin: 12px 0;
+}
+
+.counts {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 10px 0 4px;
+}
+
+.count {
+  background: var(--bg-soft);
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.count b { font-size: 15px; display: block; }
+.count.blocked b { color: var(--danger); }
+.count.active b { color: var(--accent); }
+.count.recent b { color: var(--ok); }
+
+table.runs, table.features {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+table.runs th, table.features th {
+  text-align: left;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-faint);
+  font-weight: 600;
+  padding: 4px 8px 4px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+table.runs td, table.features td {
+  padding: 7px 8px 7px 0;
+  border-bottom: 1px solid var(--border-soft);
+  vertical-align: top;
+}
+
+.run-row { cursor: default; }
+.run-row:hover { background: var(--bg-soft); }
+
+.mono { font-family: var(--mono); font-size: 12px; }
+.dim { color: var(--text-dim); }
+.faint { color: var(--text-faint); font-size: 12px; }
+.nowrap { white-space: nowrap; }
+
+.badge {
+  display: inline-block;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 8px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.badge.active { color: var(--accent); border-color: var(--accent); }
+.badge.paused, .badge.blocked { color: var(--danger); border-color: var(--danger); background: var(--danger-bg); }
+.badge.completed { color: var(--ok); border-color: var(--ok); background: var(--ok-bg); }
+.badge.cancelled { color: var(--text-dim); }
+.badge.claim { color: var(--warn); border-color: var(--warn); background: var(--warn-bg); }
+.badge.buildable { color: var(--ok); border-color: var(--ok); background: var(--ok-bg); }
+
+.steps {
+  display: flex;
+  gap: 3px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.step-chip {
+  font-family: var(--mono);
+  font-size: 11px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  color: var(--text-dim);
+}
+
+.step-chip.done { color: var(--ok); border-color: var(--ok); }
+.step-chip.current {
+  color: var(--accent);
+  border-color: var(--accent);
+  font-weight: 700;
+  background: var(--bg-soft);
+}
+
+.blocker {
+  border-left: 3px solid var(--danger);
+  padding: 2px 0 2px 8px;
+  margin: 4px 0;
+  font-size: 12px;
+}
+
+.events { list-style: none; margin: 0; padding: 0; font-size: 12px; }
+.events li { padding: 3px 0; border-bottom: 1px solid var(--border-soft); }
+.events .at { color: var(--text-faint); font-family: var(--mono); font-size: 11px; margin-right: 6px; }
+
+.kv {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px 12px;
+  font-size: 13px;
+  margin: 8px 0;
+}
+
+.kv dt { color: var(--text-dim); }
+.kv dd { margin: 0; overflow-wrap: anywhere; }
+
+#toast {
+  position: fixed;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  max-width: 92%;
+  background: var(--text);
+  color: var(--bg);
+  border-radius: 8px;
+  padding: 8px 14px;
+  font-size: 13px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+  z-index: 10;
+}
+
+#prompt-dialog {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.4);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 20;
+  padding: 16px;
+}
+
+#prompt-dialog .panel {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  max-width: 560px;
+  width: 100%;
+  padding: 14px 16px;
+}
+
+#prompt-dialog textarea {
+  width: 100%;
+  height: 120px;
+  font-family: var(--mono);
+  font-size: 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px;
+  margin: 8px 0;
+  resize: vertical;
+}
+
+.row-actions { display: flex; gap: 4px; flex-wrap: wrap; }
+
+@media (max-width: 560px) {
+  table.runs thead { display: none; }
+  table.runs td { display: block; border: none; padding: 2px 0; }
+  .run-row { display: block; border-bottom: 1px solid var(--border); padding: 6px 0; }
+}
+
+</style>
+</head>
+<body>
+<header id="topbar">
+  <div>
+    <h1 id="title">Factory catalog</h1>
+    <div id="subtitle"></div>
+  </div>
+  <div id="topactions"></div>
+</header>
+<div id="status" role="status" aria-live="polite"></div>
+<main id="app" aria-busy="true">Loading…</main>
+<div id="toast" role="status" hidden></div>
+<script>
+/* Factory view adapter: the single boundary between page rendering and the
+   two presentation contexts.
+
+   - MCP Apps mode (the page runs inside a host iframe): a hand-written
+     implementation of the SEP-1865 (2026-01-26) wire subset the views need,
+     matched against @modelcontextprotocol/ext-apps 2.2.0:
+       ui/initialize request -> result, then ui/notifications/initialized;
+       host notifications ui/notifications/tool-input, tool-result,
+       tool-cancelled, host-context-changed; host request ping and
+       ui/resource-teardown (answered with an empty result); the view
+       reports ui/notifications/size-changed and may call tools/call and
+       ui/message through the host.
+     Messages are JSON-RPC 2.0 over window.postMessage; only messages whose
+     source is window.parent are accepted.
+   - Dashboard mode (the page runs top-level against factory-mcp
+     dashboard): the access token is fetched from /bootstrap once and sent
+     as the X-Factory-Token header on GET-only /api/* endpoints; the page
+     polls while its tab is visible.
+
+   The adapter never mutates factory state: its only outbound operations are
+   read-only tool calls and conversation messages. */
+"use strict";
+
+const FactoryAdapter = (() => {
+  const PROTOCOL_VERSION = "2026-01-26";
+  const REQUEST_TIMEOUT_MS = 15000;
+
+  // --- shared state --------------------------------------------------------
+
+  const state = {
+    mode: window.parent && window.parent !== window ? "mcp" : "dashboard",
+    hostInfo: null,
+    hostCapabilities: null,
+    hostContext: null,
+    token: null,
+    booted: false,
+  };
+
+  // --- MCP Apps transport ---------------------------------------------------
+
+  let nextId = 1;
+  const pending = new Map(); // id -> {resolve, reject, timer}
+  const listeners = new Map(); // method -> Set<fn>
+  let teardownDone = false;
+
+  function on(method, fn) {
+    if (!listeners.has(method)) listeners.set(method, new Set());
+    listeners.get(method).add(fn);
+  }
+
+  function emit(method, params) {
+    const set = listeners.get(method);
+    if (set) for (const fn of set) {
+      try { fn(params); } catch (err) { console.error("factory view listener failed", err); }
+    }
+  }
+
+  function post(message) {
+    try {
+      window.parent.postMessage(message, "*");
+    } catch (err) {
+      console.error("factory view postMessage failed", err);
+    }
+  }
+
+  function request(method, params) {
+    return new Promise((resolve, reject) => {
+      const id = nextId++;
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error("timed out waiting for " + method));
+      }, REQUEST_TIMEOUT_MS);
+      pending.set(id, { resolve, reject, timer });
+      post({ jsonrpc: "2.0", id, method, params });
+    });
+  }
+
+  function notify(method, params) {
+    post({ jsonrpc: "2.0", method, params: params || {} });
+  }
+
+  function respond(id, result) {
+    post({ jsonrpc: "2.0", id, result: result || {} });
+  }
+
+  function onMessage(event) {
+    // Security: accept only messages that come from the parent window.
+    if (state.mode === "mcp" && event.source !== window.parent) return;
+    const data = event.data;
+    if (!data || data.jsonrpc !== "2.0") return;
+
+    if (data.id !== undefined && (data.result !== undefined || data.error !== undefined)) {
+      const entry = pending.get(data.id);
+      if (!entry) return;
+      pending.delete(data.id);
+      clearTimeout(entry.timer);
+      if (data.error) {
+        const err = new Error((data.error && data.error.message) || "host error");
+        err.code = data.error && data.error.code;
+        entry.reject(err);
+      } else {
+        entry.resolve(data.result);
+      }
+      return;
+    }
+
+    if (data.id !== undefined && data.method) {
+      // Request from the host: answer it, then report.
+      handleHostRequest(data);
+      return;
+    }
+
+    if (data.method) emit(data.method, data.params || {});
+  }
+
+  function handleHostRequest(req) {
+    switch (req.method) {
+      case "ping":
+        respond(req.id, {});
+        break;
+      case "ui/resource-teardown":
+        // The host waits for our answer before unmounting; we hold no state.
+        teardownDone = true;
+        respond(req.id, {});
+        emit("ui/resource-teardown", req.params || {});
+        break;
+      default:
+        post({
+          jsonrpc: "2.0", id: req.id,
+          error: { code: -32601, message: "unsupported method: " + req.method },
+        });
+    }
+  }
+
+  // Size reporting: the host sizes its container from these notifications.
+  let resizeFrame = 0;
+  function reportSize() {
+    if (teardownDone) return;
+    cancelAnimationFrame(resizeFrame);
+    resizeFrame = requestAnimationFrame(() => {
+      const doc = document.documentElement;
+      notify("ui/notifications/size-changed", {
+        width: Math.ceil(doc.scrollWidth || doc.offsetWidth || 0),
+        height: Math.ceil(doc.scrollHeight || doc.offsetHeight || 0),
+      });
+    });
+  }
+
+  async function connectMcp(appName) {
+    window.addEventListener("message", onMessage);
+    // The handshake first; the host must not send anything before it sees
+    // ui/notifications/initialized, and tool-input/tool-result may arrive
+    // right after it.
+    const result = await request("ui/initialize", {
+      appInfo: { name: appName, version: "1.0.0" },
+      appCapabilities: {},
+      protocolVersion: PROTOCOL_VERSION,
+    });
+    state.hostInfo = result.hostInfo || null;
+    state.hostCapabilities = result.hostCapabilities || {};
+    state.hostContext = result.hostContext || {};
+    notify("ui/notifications/initialized");
+
+    if (typeof ResizeObserver !== "undefined") {
+      const observer = new ResizeObserver(reportSize);
+      observer.observe(document.documentElement);
+      observer.observe(document.body);
+      // pagehide, not unload: browsers deprecate unload listeners and some
+      // hosts block them via permissions policy.
+      window.addEventListener("pagehide", () => observer.disconnect());
+    }
+    emit("connected", { hostInfo: state.hostInfo, hostContext: state.hostContext });
+    reportSize();
+  }
+
+  async function callTool(name, args) {
+    if (!state.hostCapabilities || !state.hostCapabilities.serverTools) {
+      throw new Error("this host cannot call tools from embedded views");
+    }
+    return request("tools/call", { name, arguments: args || {} });
+  }
+
+  async function sendMessage(text) {
+    if (!state.hostCapabilities || !state.hostCapabilities.message) {
+      throw new Error("this host does not accept view messages");
+    }
+    const result = await request("ui/message", {
+      role: "user",
+      content: [{ type: "text", text }],
+    });
+    if (result && result.isError) throw new Error("the host rejected the message");
+    return true;
+  }
+
+  // --- dashboard transport --------------------------------------------------
+
+  async function bootstrap() {
+    const res = await fetch("/bootstrap", { credentials: "omit", cache: "no-store" });
+    if (!res.ok) throw new Error("dashboard bootstrap failed (HTTP " + res.status + ")");
+    const data = await res.json();
+    if (!data || typeof data.token !== "string") throw new Error("dashboard bootstrap returned no token");
+    state.token = data.token;
+    state.booted = true;
+    return data;
+  }
+
+  async function api(path) {
+    if (!state.token) await bootstrap();
+    const res = await fetch(path, {
+      credentials: "omit",
+      cache: "no-store",
+      headers: { "X-Factory-Token": state.token },
+    });
+    if (res.status === 401) {
+      state.token = null; // the process restarted; re-bootstraps on the next call
+      throw new Error("dashboard authorization failed; reload the page");
+    }
+    if (!res.ok) throw new Error("dashboard request failed (HTTP " + res.status + ")");
+    return res.json();
+  }
+
+  // --- actions shared by both modes -----------------------------------------
+
+  // copyPrompt copies text to the clipboard, returning false when the
+  // environment refuses (sandboxed iframe without permission).
+  async function copyPrompt(text) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (_) { /* fall through to the manual path */ }
+    return false;
+  }
+
+  return {
+    state,
+    on,
+    emit,
+    // MCP Apps
+    connectMcp,
+    callTool,
+    sendMessage,
+    // dashboard
+    bootstrap,
+    api,
+    // both
+    copyPrompt,
+    reportSize,
+    isTornDown: () => teardownDone,
+  };
+})();
+
+/* Factory view shared frontend layer: safe DOM building, the loading /
+   empty / error / stale states, timestamps, status labels, the action
+   path (in-place drill-down, host message, copy-prompt fallback) and the
+   start() orchestrator that binds a page definition to whichever adapter
+   is active.
+
+   Every dynamic string enters the DOM through textContent (h() below), so
+   feature titles, blocker messages, event text and repository paths are
+   never interpreted as markup. Rendering components stay independent of
+   the adapter: the same renderers run in the MCP Apps iframe and in the
+   local dashboard. */
+"use strict";
+
+const FactoryUI = (() => {
+  const STALE_AFTER_SECONDS = 300;
+  const POLL_INTERVAL_MS = 5000;
+  const POLL_MAX_FAILURES = 3;
+
+  // --- safe DOM building ----------------------------------------------------
+
+  function h(tag, attrs, ...children) {
+    const el = document.createElement(tag);
+    if (attrs) {
+      for (const [name, value] of Object.entries(attrs)) {
+        if (value === null || value === undefined || value === false) continue;
+        if (name === "class") el.className = value;
+        else if (name === "text") el.textContent = String(value);
+        else el.setAttribute(name, value === true ? "" : String(value));
+      }
+    }
+    for (const child of children.flat(Infinity)) {
+      if (child === null || child === undefined || child === false) continue;
+      el.append(child instanceof Node ? child : document.createTextNode(String(child)));
+    }
+    return el;
+  }
+
+  // --- timestamps and labels --------------------------------------------------
+
+  function parseISO(iso) {
+    if (!iso) return null;
+    const t = new Date(iso);
+    return isNaN(t.getTime()) ? null : t;
+  }
+
+  function fmtTime(iso) {
+    const t = parseISO(iso);
+    if (!t) return iso || "—";
+    return t.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  }
+
+  function ageSeconds(iso) {
+    const t = parseISO(iso);
+    if (!t) return null;
+    return Math.max(0, Math.round((Date.now() - t.getTime()) / 1000));
+  }
+
+  function fmtAge(iso) {
+    const secs = ageSeconds(iso);
+    if (secs === null) return "";
+    if (secs < 60) return secs + "s ago";
+    if (secs < 3600) return Math.floor(secs / 60) + "m ago";
+    if (secs < 86400) return Math.floor(secs / 3600) + "h ago";
+    return Math.floor(secs / 86400) + "d ago";
+  }
+
+  // timestamp() shows the human-readable local time and keeps the
+  // machine-readable value in the title attribute.
+  function timestamp(iso) {
+    if (!iso) return h("span", { class: "faint", text: "—" });
+    return h("span", { title: iso, text: fmtTime(iso) + " (" + fmtAge(iso) + ")" });
+  }
+
+  const STATUS_LABELS = {
+    active: "● active", paused: "⏸ paused / blocked", completed: "✓ completed",
+    cancelled: "✕ cancelled",
+    draft: "○ draft", "fully-specified": "◉ fully specified",
+    revised: "↻ revised", implemented: "✓ implemented",
+  };
+
+  function badge(status, extraClass) {
+    const label = STATUS_LABELS[status] || status || "?";
+    return h("span", { class: "badge " + (extraClass || status || "") , text: label });
+  }
+
+  function shortID(id) {
+    return id && id.length > 12 ? id.slice(0, 12) + "…" : id || "";
+  }
+
+  function monoID(id) {
+    return h("span", { class: "mono", title: id, text: shortID(id) });
+  }
+
+  // --- states ----------------------------------------------------------------
+
+  function showLoading(container) {
+    container.textContent = "";
+    container.setAttribute("aria-busy", "true");
+    container.append(h("div", { class: "state", text: "Loading…" }));
+  }
+
+  // States carry an optional retry action. h() has no event-attribute
+  // support (by design), so buttons are wired explicitly.
+  function showStateWithRetry(container, kind, message, retry) {
+    container.textContent = "";
+    container.setAttribute("aria-busy", "false");
+    if (kind === "loading") {
+      showLoading(container);
+      return;
+    }
+    const banner = h("div", { class: "banner " + (kind === "error" ? "error" : "") },
+      h("div", { class: "title", text: kind === "error" ? "View failed" : "Nothing to show" }),
+      h("div", { text: message || "" }));
+    if (retry) {
+      const btn = h("button", { class: "primary", text: "Retry" });
+      btn.addEventListener("click", retry);
+      banner.append(h("div", { style: "margin-top:8px" }, btn));
+    }
+    container.append(banner);
+  }
+
+  // resultErrorMessage extracts the human-readable message of a failed tool
+  // result, preferring the structured error payload the factory tools emit.
+  function resultErrorMessage(result) {
+    let message = "The tool reported an error.";
+    const first = result && result.content && result.content[0];
+    if (first && first.type === "text") {
+      try {
+        const parsed = JSON.parse(first.text);
+        if (parsed && parsed.error && parsed.error.message) message = parsed.error.message;
+      } catch (_) {
+        if (first.text) message = first.text;
+      }
+    }
+    return message;
+  }
+
+  // --- toast and prompt dialog ------------------------------------------------
+
+  let toastTimer = 0;
+  function toast(message) {
+    const el = document.getElementById("toast");
+    if (!el) return;
+    el.textContent = message;
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, 5000);
+  }
+
+  function promptDialog(text) {
+    const existing = document.getElementById("prompt-dialog");
+    if (existing) existing.remove();
+    const area = h("textarea", { readonly: true, "aria-label": "Prompt for the factory agent" });
+    area.value = text;
+    const copyBtn = h("button", { class: "primary", text: "Copy" });
+    copyBtn.addEventListener("click", async () => {
+      const ok = await FactoryAdapter.copyPrompt(text);
+      toast(ok ? "Copied to clipboard." : "Clipboard unavailable — select the text and copy manually.");
+      if (!ok) { area.focus(); area.select(); }
+    });
+    const closeBtn = h("button", { text: "Close" });
+    const panel = h("div", { class: "panel", role: "dialog", "aria-modal": "true",
+      "aria-label": "Prompt for the factory agent" },
+      h("div", { class: "title", text: "Send this to your factory agent" }),
+      h("div", { class: "faint", text:
+        "The view never changes factory state itself. Paste this into your factory host; the agent's next tool result decides the outcome." }),
+      area,
+      h("div", { style: "display:flex;gap:6px;justify-content:flex-end" }, copyBtn, closeBtn));
+    const overlay = h("div", { id: "prompt-dialog" }, panel);
+    overlay.addEventListener("click", (ev) => { if (ev.target === overlay) overlay.remove(); });
+    closeBtn.addEventListener("click", () => overlay.remove());
+    document.addEventListener("keydown", function onKey(ev) {
+      if (ev.key === "Escape") { overlay.remove(); document.removeEventListener("keydown", onKey); }
+    });
+    document.body.append(overlay);
+    area.focus();
+    area.select();
+  }
+
+  // --- action path ---------------------------------------------------------------
+
+  // sendAction asks the host conversation to perform a workflow action. It
+  // never claims success on its own: the agent's next tool result decides.
+  async function sendAction(promptText) {
+    if (FactoryAdapter.state.mode === "mcp") {
+      try {
+        await FactoryAdapter.sendMessage(promptText);
+        toast("Request sent to the agent — its next tool result decides the outcome.");
+        return;
+      } catch (err) {
+        // ui/message unavailable or refused: fall back to copy-prompt.
+        console.warn("ui/message unavailable:", err && err.message);
+      }
+    }
+    promptDialog(promptText);
+  }
+
+  // runPrompt is the agent-facing request to open one run's detail view —
+  // the fallback for hosts that cannot proxy tool calls from embedded views.
+  function runPrompt(runID) {
+    return "Please show the details of factory run " + runID +
+      ": call show_run with run_id \"" + runID + "\".";
+  }
+
+  // navRun opens one run's detail view. The dashboard navigates by URL; in
+  // an MCP Apps host the page drills down in place when the host can proxy
+  // tool calls (serverTools) and the page declares a detail view, falling
+  // back to asking the agent only when that is unavailable or fails.
+  function navRun(runID, ctx) {
+    if (FactoryAdapter.state.mode === "dashboard") {
+      window.location.href = "/ui/run.html?run=" + encodeURIComponent(runID);
+      return;
+    }
+    const caps = FactoryAdapter.state.hostCapabilities;
+    if (ctx && ctx.openDetail && caps && caps.serverTools) {
+      ctx.openDetail(runID).catch((err) => {
+        console.warn("in-place run view failed:", err && err.message);
+        toast("Could not open the run view in place — asking the agent instead.");
+        sendAction(runPrompt(runID));
+      });
+      return;
+    }
+    sendAction(runPrompt(runID));
+  }
+
+  // --- page orchestrator --------------------------------------------------------
+
+  // start binds one page definition to the active adapter:
+  //   page.name, page.title, page.tool (MCP tool), page.endpoint (dashboard),
+  //   page.payloadKey (view key inside the structured content),
+  //   page.render(container, view, ctx), page.emptyMessage(view),
+  //   page.refreshArgs(ctx) (tool arguments for refresh), page.onArgs(args).
+  function start(page) {
+    const container = document.getElementById("app");
+    const statusBar = document.getElementById("status");
+    const topActions = document.getElementById("topactions");
+    const ctx = {
+      mode: FactoryAdapter.state.mode,
+      args: {},
+      view: null,
+      refresh: () => {},
+    };
+
+    // Drill-down state (MCP Apps mode): the last main-view payload, the
+    // open detail (if any) and its back button.
+    let mainView = null;
+    let detail = null;
+    let backBtn = null;
+
+    function setTitle(text) {
+      document.title = text;
+      const titleEl = document.getElementById("title");
+      if (titleEl) titleEl.textContent = text;
+    }
+    setTitle(page.title);
+
+    let pollTimer = 0;
+    let failures = 0;
+
+    function setStatus(text, kind) {
+      statusBar.textContent = "";
+      statusBar.className = kind || "";
+      if (text) statusBar.append(h("span", { text }));
+    }
+
+    function staleNote(view) {
+      const age = view && view.generated_at ? ageSeconds(view.generated_at) : null;
+      if (age !== null && age > STALE_AFTER_SECONDS) {
+        return "Data may be stale: generated " + fmtTime(view.generated_at) + " (" + fmtAge(view.generated_at) + ").";
+      }
+      return null;
+    }
+
+    function addRefreshButton(label, onClick) {
+      const btn = h("button", { text: label });
+      btn.addEventListener("click", onClick);
+      topActions.append(btn);
+      return btn;
+    }
+
+    // fetchDetail loads one run's detail through the host-proxied tools/call
+    // path (read-only). Plugin mode resolves the repo per call, so the
+    // selector is carried over from the main tool call's arguments when the
+    // host provided one.
+    async function fetchDetail(runID) {
+      const args = { run_id: runID };
+      if (ctx.args && typeof ctx.args.repo === "string" && ctx.args.repo) args.repo = ctx.args.repo;
+      const result = await FactoryAdapter.callTool(page.detail.tool, args);
+      if (!result) throw new Error("the host returned no result");
+      if (result.isError) throw new Error(resultErrorMessage(result));
+      const payload = result.structuredContent || result;
+      const view = payload && payload[page.detail.payloadKey];
+      if (!view) throw new Error("the result carried no " + page.detail.payloadKey + " payload");
+      return view;
+    }
+
+    // resetDetailUI drops the detail state and its chrome without re-rendering
+    // anything; renderPayload uses it when a fresh main result arrives.
+    function resetDetailUI() {
+      detail = null;
+      if (backBtn) { backBtn.remove(); backBtn = null; }
+      setTitle(page.title);
+    }
+
+    // closeDetail is the back action: return to the last main-view payload.
+    function closeDetail() {
+      if (!detail) return;
+      resetDetailUI();
+      if (mainView) renderViewInto(mainView, page.render);
+      else ctx.refresh();
+    }
+
+    // renderViewInto paints one view payload (main or detail) into the
+    // container and updates the shared chrome: subtitle, stale note, status.
+    function renderViewInto(view, renderFn) {
+      ctx.view = view;
+      container.textContent = "";
+      container.setAttribute("aria-busy", "false");
+      try {
+        renderFn(container, view, ctx);
+      } catch (err) {
+        console.error("factory view render failed", err);
+        showStateWithRetry(container, "error", "Rendering failed: " + (err && err.message), ctx.refresh);
+        return;
+      }
+      const stale = staleNote(view);
+      if (stale) {
+        container.prepend(h("div", { class: "banner warn" },
+          h("div", { class: "title", text: "Stale data" }), h("div", { text: stale })));
+      }
+      const subtitle = document.getElementById("subtitle");
+      if (subtitle) {
+        subtitle.textContent = (view.repo ? view.repo + (view.branch ? " · " + view.branch : "") : "") +
+          (view.generated_at ? " · generated " + fmtTime(view.generated_at) : "");
+      }
+      // In embedded mode the status bar would otherwise stay on "waiting for
+      // tool result…" forever, which reads as "still loading".
+      if (ctx.mode === "mcp") setStatus("Updated " + fmtTime(new Date().toISOString()) + ".");
+      FactoryAdapter.reportSize();
+    }
+
+    function renderPayload(payload) {
+      // A fresh main-view result is the host re-issuing the main tool call:
+      // it replaces any open detail.
+      resetDetailUI();
+      const view = payload && payload[page.payloadKey];
+      if (!view) {
+        showStateWithRetry(container, "error",
+          "The response carried no " + page.payloadKey + " payload.", ctx.refresh);
+        return;
+      }
+      mainView = view;
+      renderViewInto(view, page.render);
+    }
+
+    function renderToolResult(result) {
+      if (!result) {
+        showStateWithRetry(container, "error", "The tool returned no result.", ctx.refresh);
+        return;
+      }
+      if (result.isError) {
+        showStateWithRetry(container, "error", resultErrorMessage(result), ctx.refresh);
+        return;
+      }
+      failures = 0;
+      renderPayload(result.structuredContent || result);
+    }
+
+    // -- MCP Apps mode --
+    if (ctx.mode === "mcp") {
+      showLoading(container);
+      setStatus("Connecting to the host…");
+
+      FactoryAdapter.on("ui/notifications/tool-input", (params) => {
+        ctx.args = (params && params.arguments) || {};
+        if (page.onArgs) page.onArgs(ctx.args);
+      });
+      FactoryAdapter.on("ui/notifications/tool-result", renderToolResult);
+      FactoryAdapter.on("ui/notifications/tool-cancelled", (params) => {
+        showStateWithRetry(container, "empty",
+          "The tool call was cancelled" + (params && params.reason ? " (" + params.reason + ")" : "") + ".",
+          ctx.refresh);
+      });
+      FactoryAdapter.on("ui/resource-teardown", () => {
+        clearInterval(pollTimer);
+        setStatus("View closed by the host.");
+      });
+
+      ctx.refresh = async () => {
+        try {
+          if (detail) {
+            // While a detail is open, Refresh re-fetches it through the
+            // same proxied tools/call path.
+            const view = await fetchDetail(detail.runID);
+            detail.view = view;
+            renderViewInto(view, page.detail.render);
+            return;
+          }
+          renderToolResult(await FactoryAdapter.callTool(page.tool, page.refreshArgs ? page.refreshArgs(ctx) : ctx.args));
+        } catch (err) {
+          toast("Refresh failed: " + (err && err.message));
+        }
+      };
+
+      // Pages that declare a detail view can open it in place: the data
+      // comes from a read-only tools/call proxied by the host, so opening
+      // a run needs no conversation round-trip.
+      if (page.detail) {
+        ctx.openDetail = async (runID) => {
+          const view = await fetchDetail(runID);
+          detail = { runID, view };
+          setTitle(page.detail.title || "Factory run");
+          if (backBtn) backBtn.remove();
+          backBtn = h("button", { text: "← Back", title: "Back to " + page.title.toLowerCase() });
+          backBtn.addEventListener("click", () => closeDetail());
+          topActions.prepend(backBtn);
+          renderViewInto(view, page.detail.render);
+        };
+      }
+
+      FactoryAdapter.connectMcp(page.name).then(() => {
+        const host = FactoryAdapter.state.hostInfo;
+        setStatus("Connected to " + (host && host.name ? host.name : "host") +
+          " · waiting for tool result…");
+        const refreshBtn = addRefreshButton("Refresh", ctx.refresh);
+        if (!FactoryAdapter.state.hostCapabilities || !FactoryAdapter.state.hostCapabilities.serverTools) {
+          refreshBtn.disabled = true;
+          refreshBtn.title = "This host cannot refresh embedded views; ask the agent to call " + page.tool + " again.";
+        }
+      }).catch((err) => {
+        showStateWithRetry(container, "error",
+          "Could not initialize the embedded view: " + (err && err.message) +
+          ". The Markdown tool result remains available in the conversation.", null);
+        setStatus("Host connection failed.", "error");
+      });
+      return;
+    }
+
+    // -- dashboard mode --
+    showLoading(container);
+    setStatus("Starting the local dashboard session…");
+
+    if (page.precheck) {
+      const problem = page.precheck(ctx);
+      if (problem) {
+        showStateWithRetry(container, "error", problem, null);
+        setStatus("Nothing to show.");
+        return;
+      }
+    }
+
+    ctx.refresh = async () => {
+      const path = page.endpoint + (page.endpointArgs ? page.endpointArgs(ctx) : "");
+      const payload = await FactoryAdapter.api(path);
+      renderPayload(payload);
+    };
+
+    function stopPolling() {
+      clearInterval(pollTimer);
+      pollTimer = 0;
+    }
+
+    function startPolling() {
+      stopPolling();
+      pollTimer = setInterval(async () => {
+        if (document.hidden) return; // poll only while the tab is visible
+        try {
+          await ctx.refresh();
+          failures = 0;
+        } catch (err) {
+          failures++;
+          setStatus("Polling failed (" + failures + "/" + POLL_MAX_FAILURES + "): " + (err && err.message), "error");
+          if (failures >= POLL_MAX_FAILURES) {
+            stopPolling();
+            showStateWithRetry(container, "error",
+              "Lost the dashboard connection: " + (err && err.message),
+              () => { failures = 0; ctx.refresh().then(() => { failures = 0; startPolling(); }).catch(() => {}); });
+          }
+        }
+      }, POLL_INTERVAL_MS);
+    }
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) stopPolling();
+      else if (pollTimer === 0 && failures < POLL_MAX_FAILURES) {
+        ctx.refresh().then(startPolling).catch(startPolling);
+      }
+    });
+
+    const info = addRefreshButton("Refresh", async () => {
+      try { await ctx.refresh(); } catch (err) { toast("Refresh failed: " + (err && err.message)); }
+    });
+    info.title = "Reload the view data";
+
+    FactoryAdapter.bootstrap().then((boot) => {
+      const subtitle = document.getElementById("subtitle");
+      if (subtitle && boot.repo) subtitle.textContent = boot.repo + (boot.branch ? " · " + boot.branch : "");
+      return ctx.refresh();
+    }).then(() => {
+      failures = 0;
+      startPolling();
+      setStatus("Local dashboard · refreshing every " + (POLL_INTERVAL_MS / 1000) + "s while this tab is visible.");
+    }).catch((err) => {
+      showStateWithRetry(container, "error",
+        (err && err.message) + " — start the dashboard with: factory-mcp dashboard --dir <repo>", null);
+      setStatus("Dashboard unavailable.", "error");
+    });
+  }
+
+  // --- view renderers ------------------------------------------------------------
+
+  function actionButtons(buttons) {
+    const wrap = h("div", { class: "row-actions" });
+    for (const spec of buttons) {
+      if (!spec) continue;
+      const btn = h("button", { text: spec.label });
+      if (spec.primary) btn.className += " primary";
+      if (spec.title) btn.title = spec.title;
+      btn.addEventListener("click", spec.onClick);
+      wrap.append(btn);
+    }
+    return wrap;
+  }
+
+  function promptFor(spec) {
+    return () => sendAction(spec);
+  }
+
+  function renderBoard(container, board, ctx) {
+    const counts = h("div", { class: "counts" },
+      h("div", { class: "count blocked" }, h("b", { text: String(board.counts ? board.counts.blocked : 0) }), "blocked"),
+      h("div", { class: "count active" }, h("b", { text: String(board.counts ? board.counts.active : 0) }), "active"),
+      h("div", { class: "count recent" }, h("b", { text: String(board.counts ? board.counts.recent : 0) }), "recent"));
+    container.append(counts);
+
+    // Groups and rows are guarded against missing or null fields: the view
+    // contract sends [] for empty groups, but the page must never crash on
+    // unexpected JSON shapes.
+    const g = board.groups || {};
+    const groups = [
+      ["Blocked", g.blocked || [], true],
+      ["Active", g.active || [], true],
+      ["Recent", g.recent || [], false],
+    ];
+    for (const [title, rows, detailed] of groups) {
+      container.append(h("h2", { text: title + " (" + rows.length + ")" }));
+      if (rows.length === 0) {
+        container.append(h("div", { class: "state", text:
+          title === "Blocked" ? "Nothing needs attention." :
+          title === "Active" ? "No runs are in flight." : "No recent runs." }));
+        continue;
+      }
+      container.append(boardTable(rows, detailed, ctx));
+    }
+  }
+
+  function boardTable(rows, detailed, ctx) {
+    const table = h("table", { class: "runs" });
+    const head = h("tr", {},
+      h("th", { scope: "col", text: "Run" }),
+      h("th", { scope: "col", text: "Feature" }),
+      detailed ? h("th", { scope: "col", text: "Step" }) : null,
+      detailed ? h("th", { scope: "col", text: "Notes" }) : h("th", { scope: "col", text: "Outcome" }),
+      detailed ? h("th", { scope: "col", text: "Last activity" }) : h("th", { scope: "col", text: "Finished" }),
+      h("th", { scope: "col", text: "Actions" }));
+    table.append(h("thead", {}, head));
+    const body = h("tbody");
+    table.append(body);
+
+    for (const row of rows) {
+      const features = (row.features || []).map((f) =>
+        h("div", {}, f.title ? f.title + " " : "", h("span", { class: "mono faint", text: f.id })));
+      const stepCell = detailed
+        ? h("td", {},
+            row.current_step
+              ? h("div", { text: (row.step_title ? row.step_title + " — " : "") + row.current_step })
+              : h("span", { class: "faint", text: "—" }),
+            row.step_position > 0 && row.step_count > 0
+              ? h("div", { class: "faint", text: "step " + row.step_position + "/" + row.step_count })
+              : null)
+        : null;
+
+      let notes;
+      if (detailed) {
+        notes = h("td", {});
+        if (row.blocker) {
+          notes.append(h("div", { class: "blocker" },
+            h("b", { text: "[" + row.blocker.kind + "] " }), row.blocker.message,
+            row.blocker_count > 1 ? h("span", { class: "faint", text: " (+" + (row.blocker_count - 1) + " more)" }) : null));
+        }
+        if (row.next_action) {
+          notes.append(h("div", { class: "dim", text: "next: " + row.next_action }));
+        }
+        if (row.worktree) {
+          notes.append(h("div", { class: "faint mono", text: row.worktree }));
+        }
+      } else {
+        notes = h("td", {}, badge(row.status));
+      }
+
+      const lastCell = h("td", { class: "nowrap" }, timestamp(detailed ? row.last_activity_at : row.last_activity_at));
+
+      const buttons = [];
+      buttons.push({
+        label: ctx.mode === "dashboard" ? "Open" : "Show run",
+        title: "Open the run detail view",
+        onClick: () => navRun(row.run_id, ctx),
+      });
+      if (detailed && (row.status === "active" || row.status === "paused")) {
+        buttons.push({
+          label: "Continue",
+          primary: true,
+          title: "Ask the agent to continue this run",
+          onClick: promptFor(continueRunPrompt(row)),
+        });
+      }
+
+      body.append(h("tr", { class: "run-row" },
+        h("td", {}, monoID(row.run_id), h("div", { class: "faint", text: row.workflow_key + "@" + row.workflow_version }),
+          badge(row.status, row.status === "paused" ? "paused" : row.status)),
+        h("td", {}, features.length ? features : h("span", { class: "faint", text: "—" })),
+        stepCell, notes, lastCell,
+        h("td", {}, actionButtons(buttons))));
+    }
+    return table;
+  }
+
+  function continueRunPrompt(row) {
+    let text = "Please continue factory run " + row.run_id + " (" +
+      row.workflow_key + "@" + row.workflow_version;
+    if (row.current_step && row.step_position > 0 && row.step_count > 0) {
+      text += ", step " + row.current_step + " (" + row.step_position + "/" + row.step_count + ")";
+    }
+    text += ").";
+    if (row.blocker) {
+      text += " It is blocked by [" + row.blocker.kind + "] " + row.blocker.message +
+        " (blocker " + row.blocker.id + "). Resolve or work around the blocker with the factory tools, then advance the run.";
+    } else if (row.next_action) {
+      text += " Its recorded next action is: " + row.next_action;
+    } else {
+      text += " Claim the current step and proceed.";
+    }
+    text += " Use the factory tools; call show_run for " + row.run_id + " first if you need details.";
+    return text;
+  }
+
+  function renderRun(container, detail, ctx) {
+    container.append(h("div", { class: "kv" },
+      h("dt", { text: "Run" }), h("dd", {}, monoID(detail.run_id)),
+      h("dt", { text: "Status" }), h("dd", {}, badge(detail.status)),
+      h("dt", { text: "Workflow" }), h("dd", { class: "mono", text: detail.workflow_key + "@" + detail.workflow_version }),
+      detail.current_step
+        ? [h("dt", { text: "Step" }), h("dd", {},
+            (detail.current_step_title ? detail.current_step_title + " — " : "") + detail.current_step +
+            stepPositionNote(detail))]
+        : null,
+      detail.features && detail.features.length
+        ? [h("dt", { text: "Features" }), h("dd", {}, detail.features.map((f) =>
+            h("div", {}, f.id + (f.title ? " “" + f.title + "”" : "") +
+              " (spec r" + f.spec_revision + (f.status ? ", " + f.status : "") + ")")))]
+        : null,
+      detail.next_action ? [h("dt", { text: "Next action" }), h("dd", { text: detail.next_action })] : null,
+      detail.branch ? [h("dt", { text: "Branch" }), h("dd", { class: "mono", text: detail.branch })] : null,
+      detail.worktree ? [h("dt", { text: "Worktree" }), h("dd", { class: "mono", text: detail.worktree })] : null,
+      detail.working_sha ? [h("dt", { text: "Working SHA" }), h("dd", { class: "mono", text: detail.working_sha })] : null,
+      detail.base_sha ? [h("dt", { text: "Base SHA" }), h("dd", { class: "mono", text: detail.base_sha })] : null,
+      [h("dt", { text: "Last activity" }), h("dd", {}, timestamp(detail.updated_at))],
+      detail.completed_at ? [h("dt", { text: "Completed" }), h("dd", {}, timestamp(detail.completed_at))] : null));
+
+    const openBlockers = (detail.blockers || []).filter((b) => b.status === "open");
+    if (openBlockers.length) {
+      container.append(h("h2", { text: "Blockers" }));
+      for (const b of openBlockers) {
+        container.append(h("div", { class: "blocker" },
+          h("b", { text: "[" + b.kind + "] " }), b.message,
+          h("div", { class: "faint", text: "opened " + fmtTime(b.created_at) + " · id " + b.id })));
+      }
+    }
+    const resolved = (detail.blockers || []).filter((b) => b.status !== "open");
+    if (resolved.length) {
+      container.append(h("h2", { text: "Resolved blockers" }));
+      for (const b of resolved) {
+        container.append(h("div", { class: "blocker", style: "border-left-color:var(--ok)" },
+          h("b", { text: "[" + b.kind + "] " }), b.message,
+          b.resolution ? h("div", { class: "dim", text: "→ " + b.resolution }) : null));
+      }
+    }
+
+    if (detail.steps && detail.steps.length) {
+      container.append(h("h2", { text: "Steps" }));
+      container.append(h("div", { class: "steps" }, detail.steps.map((s, i) => {
+        const marker = s.status === "done" ? "✓ " : s.status === "current" ? "▸ " : "";
+        return h("span", {
+          class: "step-chip " + s.status,
+          title: s.step_id + (s.completed_at ? " — completed " + fmtTime(s.completed_at) : "") +
+            (s.status === "current" && s.generation ? " — generation " + s.generation : ""),
+          text: (i + 1) + ". " + marker + s.step_id,
+        });
+      })));
+      const current = detail.steps.find((s) => s.status === "current");
+      if (current) {
+        container.append(h("div", { class: "faint", style: "margin-top:4px",
+          text: "current: " + current.title + (current.generation ? " (generation " + current.generation + ")" : "") }));
+      }
+    }
+
+    if (detail.verification && detail.verification.length) {
+      container.append(h("h2", { text: "Verification" }));
+      container.append(h("ul", { class: "events" }, detail.verification.map((v) =>
+        h("li", {}, (v.outcome === "pass" ? "✓ " : v.outcome === "fail" ? "✕ " : "• ") +
+          v.criterion + ": " + v.outcome + (v.evidence ? " — " + v.evidence : "")))));
+    }
+
+    const pending = (detail.pending_writes || []).filter((w) => w.status === "pending");
+    if (pending.length) {
+      container.append(h("h2", { text: "Pending writes" }));
+      container.append(h("ul", { class: "events" }, pending.map((w) =>
+        h("li", {}, h("span", { class: "mono", text: shortID(w.operation_id) }), " ", w.kind,
+          w.change_digest ? h("span", { class: "faint mono", text: " digest " + w.change_digest }) : null,
+          w.paths && w.paths.length ? h("div", { class: "faint mono", text: w.paths.join(", ") }) : null))));
+    }
+
+    if (detail.attempts && detail.attempts.length) {
+      container.append(h("h2", { text: "Attempts" }));
+      container.append(h("ul", { class: "events" }, detail.attempts.map((a) =>
+        h("li", {}, h("span", { class: "mono", text: a.step_id }), " gen " + a.generation + ": ",
+          badge(a.state === "live" ? "active" : a.state, a.state),
+          a.summary ? h("span", { class: "dim", text: " — " + a.summary }) : null,
+          h("div", { class: "faint", text: fmtTime(a.started_at) + (a.ended_at ? " → " + fmtTime(a.ended_at) : " (running)") })))));
+    }
+
+    if (detail.events && detail.events.length) {
+      container.append(h("h2", { text: "Events (newest first)" }));
+      container.append(h("ul", { class: "events" }, detail.events.map((e) =>
+        h("li", {}, h("span", { class: "at", text: fmtTime(e.at) }), e.kind,
+          e.summary ? h("span", { class: "dim", text: ": " + e.summary }) : null))));
+    }
+
+    // Actions for the run page.
+    const buttons = [];
+    if (detail.status === "active" || detail.status === "paused") {
+      buttons.push({
+        label: "Continue run", primary: true,
+        title: "Ask the agent to continue this run",
+        onClick: promptFor(continueRunPrompt(detail)),
+      });
+    }
+    buttons.push({
+      label: "Copy run ID",
+      title: "Copy the full run ID to the clipboard",
+      onClick: async () => {
+        const ok = await FactoryAdapter.copyPrompt(detail.run_id);
+        toast(ok ? "Run ID copied." : "Clipboard unavailable — the ID is shown at the top of the view.");
+      },
+    });
+    container.prepend(h("div", { style: "margin:8px 0" }, actionButtons(buttons)));
+  }
+
+  function stepPositionNote(detail) {
+    if (!detail.steps || !detail.steps.length) return "";
+    const idx = detail.steps.findIndex((s) => s.step_id === detail.current_step);
+    return idx >= 0 ? " (" + (idx + 1) + "/" + detail.steps.length + ")" : "";
+  }
+
+  function renderCatalog(container, catalog, ctx) {
+    if (catalog.document_errors && catalog.document_errors.length) {
+      container.append(h("div", { class: "banner warn" },
+        h("div", { class: "title", text: catalog.document_errors.length + " invalid document(s) skipped" }),
+        h("ul", { class: "events" }, catalog.document_errors.map((e) => h("li", { text: e })))));
+    }
+
+    const counts = h("div", { class: "counts" });
+    const statuses = Object.keys(catalog.counts || {}).sort();
+    for (const status of statuses) {
+      counts.append(h("div", { class: "count" }, h("b", { text: String(catalog.counts[status]) }), status));
+    }
+    counts.append(h("div", { class: "count active" },
+      h("b", { text: String(catalog.buildable_count || 0) }), "buildable now"));
+    container.append(counts);
+
+    const buildable = (catalog.features || []).filter((f) => f.buildable);
+    if (buildable.length) {
+      container.append(h("h2", { text: "Buildable now" }));
+      container.append(h("ul", { class: "events" }, buildable.map((f) =>
+        h("li", {},
+          h("b", { text: f.id }), " “" + f.title + "” — spec r" + f.spec_revision,
+          " ", actionButtons([{
+            label: "Build", primary: true,
+            title: "Ask the agent to start a run for this feature",
+            onClick: promptFor("Please start work on feature " + f.id + " (“" + f.title +
+              "”): call start_run to begin a feature-implementation run for it."),
+          }])))));
+    } else if ((catalog.features || []).length) {
+      container.append(h("div", { class: "state", text: "Nothing is buildable right now." }));
+    }
+
+    if (!(catalog.features || []).length) {
+      container.append(h("div", { class: "state", text: "The catalog has no features yet." }));
+      return;
+    }
+
+    const byStatus = {};
+    for (const f of catalog.features) {
+      (byStatus[f.status] = byStatus[f.status] || []).push(f);
+    }
+    for (const status of Object.keys(byStatus).sort()) {
+      container.append(h("h2", { text: status + " (" + byStatus[status].length + ")" }));
+      const table = h("table", { class: "features" });
+      table.append(h("thead", {}, h("tr", {},
+        h("th", { scope: "col", text: "Feature" }),
+        h("th", { scope: "col", text: "Revisions" }),
+        h("th", { scope: "col", text: "Notes" }),
+        h("th", { scope: "col", text: "Claim" }))));
+      const body = h("tbody");
+      table.append(body);
+      for (const f of byStatus[status]) {
+        let notes = h("td", {});
+        if (f.unmet_dependencies && f.unmet_dependencies.length) {
+          notes.append(h("div", { class: "dim", text: "unmet deps: " + f.unmet_dependencies.join(", ") }));
+        }
+        if (f.components && f.components.length) {
+          notes.append(h("div", { class: "faint", text: "components: " + f.components.join(", ") }));
+        }
+        let claimCell = h("td", { class: "faint", text: "—" });
+        if (f.claim) {
+          claimCell = h("td", {}, badge(f.claim.lease_expired ? "claim" : "claim", "claim"),
+            h("div", { class: "faint", text: "run " + shortID(f.claim.run_id) +
+              (f.claim.run_status ? " (" + f.claim.run_status + ")" : "") }),
+            h("div", { class: "faint", text: f.claim.lease_expired ? "lease expired" : "lease until " + fmtTime(f.claim.lease_expires_at) }));
+        }
+        body.append(h("tr", {},
+          h("td", {}, h("b", { text: f.id }), h("div", { text: f.title }),
+            f.buildable ? badge("buildable") : null),
+          h("td", { class: "mono", text: "spec r" + f.spec_revision +
+            (f.implemented_revision !== null && f.implemented_revision !== undefined ? " · impl r" + f.implemented_revision : "") }),
+          notes, claimCell));
+      }
+      container.append(table);
+    }
+  }
+
+  return { h, start, toast, sendAction, navRun, promptDialog, fmtTime, fmtAge, badge,
+    renderBoard, renderRun, renderCatalog, STALE_AFTER_SECONDS };
+})();
+
+/* Catalog page: binds the catalog overview to whichever adapter is active.
+   The only action asks the agent to start a run for a buildable feature. */
+"use strict";
+
+FactoryUI.start({
+  name: "factory-catalog",
+  title: "Factory catalog",
+  tool: "show_catalog",
+  endpoint: "/api/catalog",
+  payloadKey: "catalog",
+  render: FactoryUI.renderCatalog,
+});
+
+</script>
+</body>
+</html>

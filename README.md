@@ -34,14 +34,56 @@ turns a repository into a factory floor:
   lazily, so the server starts fine outside any worktree.
 
 The server speaks MCP over stdio (protocol on stdout, diagnostics on
-stderr) and exposes twenty tools:
+stderr) and exposes twenty-five tools:
 
 | Area | Tools |
 |---|---|
 | Catalog | `factory_info`, `configure_project`, `list_features`, `get_record`, `search_memory`, `get_context` |
-| Runs | `start_run`, `find_runs`, `get_run`, `claim_step`, `claim_features`, `save_checkpoint`, `submit_result`, `resolve_blocker` |
-| Publications | `propose_change`, `confirm_publication`, `ack_write`, `list_pending_writes` |
+| Runs | `start_run`, `find_runs`, `get_run`, `claim_step`, `claim_features`, `save_checkpoint`, `submit_result`, `resolve_blocker`, `cancel_run` |
+| Publications | `propose_change`, `confirm_publication`, `integrate_publication`, `ack_write`, `list_pending_writes` |
 | Impact | `analyze_impact`, `record_impact_disposition` |
+| Views | `show_board`, `show_run`, `show_catalog` |
+
+## Views
+
+The three `show_*` tools are the read-only presentation layer: they never
+touch run state, leases, claims, events, Git refs or files. Every view is
+assembled once from versioned JSON view models (`contracts/v1/views.go`)
+and delivered three ways from the same model:
+
+- **Markdown text** in the tool `content` — the canonical presentation for
+  clients that do not support MCP Apps (Claude Code, terminals). The
+  `structuredContent` also carries a one-line `summary`.
+- **Embedded UI** in MCP Apps–capable hosts: the tool's
+  `_meta.ui.resourceUri` points at a `ui://factory/*.html` resource (MIME
+  `text/html;profile=mcp-app`), a fully self-contained single-file page
+  that loads nothing from the network. Navigating between views is direct:
+  on the board, "Show run" fetches the run detail through a host-proxied
+  read-only `show_run` call (the `serverTools` capability) and renders it
+  in the same view, with a back button. Only actions that change factory
+  state (continue a run, build a feature) ask the host conversation to
+  call the workflow tools — a view never mutates state itself, and hosts
+  without the tool-proxying capability fall back to the agent-prompt path.
+
+The two presentations are mutually exclusive, chosen per call from the
+client's `initialize` capabilities: a host that advertises the
+`io.modelcontextprotocol/ui` extension (SEP-1865 — the same check the
+official ext-apps `getUiCapability` helper applies) receives the view only,
+with an empty `content` array instead of the Markdown block, while every
+other client receives the Markdown. The text is never shown duplicated
+next to the UI, and tool errors always keep their text.
+- **Local dashboard**: `factory-mcp dashboard --dir <repo>` serves the same
+  pages and JSON payloads over a loopback-only HTTP server (random
+  per-process token, Host-header validation, GET-only endpoints, strict
+  security headers). It is an observation tool, never a control surface,
+  and must not be exposed beyond the loopback interface.
+
+The pages live in `ui/` (plain HTML/JS/CSS — no Node.js or npm anywhere);
+`make ui` bundles them into the committed single-file assets under
+`internal/views/assets/`. A test fails when those assets go stale, and
+another runs `node --check` over every `ui/*.js` source and every committed
+asset's inline script — skipped where node is absent, since nothing in the
+build requires it.
 
 Workflows are versioned YAML definitions embedded in the binary
 (`workflows/`): `project-definition@2`, `feature-implementation@1` and
@@ -60,18 +102,23 @@ refused, never papered over.
 ## Repository layout
 
 ```
-cmd/factory-mcp        MCP server entry point (stdio transport)
+cmd/factory-mcp        MCP server entry point (stdio transport, dashboard subcommand)
+cmd/factory-ui         bundles ui/ into the committed single-file view assets
 cmd/factory-validate   CI validator for catalog contract violations
-contracts/v1           typed, versioned tool contracts (inputs, outputs, errors)
+contracts/v1           typed, versioned tool contracts (inputs, outputs, errors, views)
 internal/mcp           tool registration and argument binding
 internal/catalog       catalog documents, queries, Git-backed snapshots
 internal/gitstore      Git discovery, worktrees, refs and commits
 internal/foreman       run state machine and per-workflow semantic checks
 internal/runstore      SQLite run state store (receipts, claims, ledger)
+internal/views         read-only view assembly, Markdown renderers, embedded pages
+internal/uibundle      the ui/ -> single-file HTML bundler
+internal/dashboard     loopback-only local view dashboard
 internal/impact        transitive impact analysis and disposition register
 internal/publication   docs-only change set publication and acknowledgment
 internal/validate      catalog contract rules (revisions, transitions, evidence)
 internal/testutil      test helpers: temp repos, worktrees, binary builds
+ui/                    view page sources (plain HTML/JS/CSS, no Node.js)
 workflows/             versioned workflow definitions (embedded YAML)
 skills/factory         portable agent skill, interview profiles, AGENTS.md entry
 packaging/             plugin packaging sources: launcher and host manifests
@@ -89,6 +136,7 @@ Requires Go 1.26+ and Git. Release targets are macOS arm64 and Linux amd64.
 
 ```sh
 make build     # compile bin/factory-mcp
+make ui        # bundle ui/ into the committed single-file view assets
 make test      # unit and integration tests
 make race      # the full suite under the race detector
 make release   # cross-compiled binaries + SHA256SUMS in dist/

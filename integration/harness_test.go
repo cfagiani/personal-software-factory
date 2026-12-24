@@ -48,9 +48,28 @@ func startServer(t *testing.T, bin, dir string) *sdk.ClientSession {
 // appended and connects an MCP client session.
 func startServerEnv(t *testing.T, bin, dir string, extra []string) *sdk.ClientSession {
 	t.Helper()
+	return startServerOpts(t, bin, dir, extra, nil)
+}
+
+// startServerCaps launches factory-mcp in dir and connects an MCP client
+// session that declares the given initialize capabilities — how a test
+// poses as an MCP Apps host (or any other capability-flavored client).
+func startServerCaps(t *testing.T, bin, dir string, caps *sdk.ClientCapabilities) *sdk.ClientSession {
+	t.Helper()
+	return startServerOpts(t, bin, dir, nil, caps)
+}
+
+// startServerOpts launches factory-mcp in dir with extra environment entries
+// and client capabilities, and connects an MCP client session.
+func startServerOpts(t *testing.T, bin, dir string, extra []string, caps *sdk.ClientCapabilities) *sdk.ClientSession {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	t.Cleanup(cancel)
-	client := sdk.NewClient(&sdk.Implementation{Name: "factory-integration", Version: "0"}, nil)
+	var options *sdk.ClientOptions
+	if caps != nil {
+		options = &sdk.ClientOptions{Capabilities: caps}
+	}
+	client := sdk.NewClient(&sdk.Implementation{Name: "factory-integration", Version: "0"}, options)
 	cmd := exec.Command(bin)
 	cmd.Dir = dir
 	cmd.Env = append(serverEnv(), extra...)

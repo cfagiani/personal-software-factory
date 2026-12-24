@@ -12,6 +12,10 @@
 // launchers) starts the server in plugin mode: the host launches it from a
 // plugin package outside any project, so there is no default directory and
 // every call must name its repository with an absolute path.
+//
+// The "dashboard" subcommand (factory-mcp dashboard [-dir <repo>]
+// [-port <p>]) instead serves the read-only view pages over a
+// loopback-only HTTP server for local observation; it never speaks MCP.
 package main
 
 import (
@@ -22,6 +26,7 @@ import (
 	"os"
 	"os/signal"
 
+	"github.com/cfagiani/personal-software-factory/internal/dashboard"
 	factorymcp "github.com/cfagiani/personal-software-factory/internal/mcp"
 )
 
@@ -45,10 +50,43 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
+	if args := flag.Args(); len(args) > 0 && args[0] == "dashboard" {
+		if err := runDashboard(ctx, args[1:]); err != nil {
+			logger.Error("factory-mcp dashboard failed", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	if err := run(ctx, *dir); err != nil {
 		logger.Error("factory-mcp failed", "error", err)
 		os.Exit(1)
 	}
+}
+
+// runDashboard serves the read-only views of one repository over the
+// loopback-only dashboard. It parses its own flags after the subcommand.
+func runDashboard(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("dashboard", flag.ContinueOnError)
+	dir := fs.String("dir", ".", "repository worktree to serve")
+	port := fs.Int("port", 0, "loopback port to bind (0 picks an available port)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	dash, err := dashboard.New(ctx, *dir)
+	if err != nil {
+		return err
+	}
+	url, ln, err := dash.Listen(*port)
+	if err != nil {
+		return err
+	}
+	// The URL never carries the access token: the browser bootstraps it
+	// locally over the loopback connection.
+	fmt.Fprintf(os.Stdout, "factory dashboard for %s\nlistening on %s (loopback only — do not expose it; Ctrl-C to stop)\n",
+		dash.RepoRoot(), url)
+	return dash.Serve(ctx, ln)
 }
 
 func run(ctx context.Context, dir string) error {

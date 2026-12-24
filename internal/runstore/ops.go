@@ -396,6 +396,29 @@ func (tx *Tx) NextGeneration(name string) (int64, error) {
 	return value, nil
 }
 
+// ListAttempts returns every attempt of a run ordered by step then
+// generation, so a view can render each step's full attempt history.
+func (tx *Tx) ListAttempts(runID string) ([]Attempt, error) {
+	rows, err := tx.tx.Query(`SELECT id, run_id, step_id, generation, started_at,
+		COALESCE(ended_at,''), COALESCE(result_summary,'')
+		FROM attempt WHERE run_id = ? ORDER BY step_id, generation`, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Attempt
+	for rows.Next() {
+		var att Attempt
+		var ended, summary sql.NullString
+		if err := rows.Scan(&att.ID, &att.RunID, &att.StepID, &att.Generation, &att.StartedAt, &ended, &summary); err != nil {
+			return nil, err
+		}
+		att.EndedAt, att.ResultSummary = ended.String, summary.String
+		out = append(out, att)
+	}
+	return out, rows.Err()
+}
+
 // LiveAttempt returns the unfinished attempt of a run step.
 func (tx *Tx) LiveAttempt(runID, stepID string) (*Attempt, error) {
 	row := tx.tx.QueryRow(`SELECT id, run_id, step_id, generation, started_at,
@@ -468,6 +491,25 @@ func (tx *Tx) PutClaim(c Claim) error {
 func (tx *Tx) ClaimsForRun(runID string) ([]Claim, error) {
 	rows, err := tx.tx.Query(`SELECT feature_id, run_id, generation, lease_expires_at, heartbeat_at, worktree
 		FROM active_feature_claim WHERE run_id = ? ORDER BY feature_id`, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Claim
+	for rows.Next() {
+		var c Claim
+		if err := rows.Scan(&c.FeatureID, &c.RunID, &c.Generation, &c.LeaseExpires, &c.HeartbeatAt, &c.Worktree); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// ListClaims returns every active feature claim in stable feature order.
+func (tx *Tx) ListClaims() ([]Claim, error) {
+	rows, err := tx.tx.Query(`SELECT feature_id, run_id, generation, lease_expires_at, heartbeat_at, worktree
+		FROM active_feature_claim ORDER BY feature_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -629,6 +671,39 @@ func (tx *Tx) LogEvent(runID, kind, payload string) error {
 	_, err := tx.tx.Exec(`INSERT INTO event (run_id, kind, payload, created_at) VALUES (?,?,?,?)`,
 		runID, kind, payload, nowUTC())
 	return err
+}
+
+// Event is one appended audit event.
+type Event struct {
+	ID        int64
+	RunID     string
+	Kind      string
+	Payload   string
+	CreatedAt string
+}
+
+// ListEvents returns the audit events of a run, newest first, capped at
+// limit (0 returns every event).
+func (tx *Tx) ListEvents(runID string, limit int) ([]Event, error) {
+	query := `SELECT id, run_id, kind, payload, created_at FROM event WHERE run_id = ?
+		ORDER BY id DESC`
+	if limit > 0 {
+		query += fmt.Sprintf(" LIMIT %d", limit)
+	}
+	rows, err := tx.tx.Query(query, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Event
+	for rows.Next() {
+		var e Event
+		if err := rows.Scan(&e.ID, &e.RunID, &e.Kind, &e.Payload, &e.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
 }
 
 // InsertPendingWrite stores a publication ledger entry. An empty RunID is

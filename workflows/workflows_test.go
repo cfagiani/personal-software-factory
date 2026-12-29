@@ -178,6 +178,45 @@ func TestParseRejectsBadDefinitions(t *testing.T) {
 	}
 }
 
+func TestCodeChangeWorkflowsUseBranchesAndPullRequests(t *testing.T) {
+	// The code-changing workflows must keep changes on a branch that is
+	// not the canonical branch and integrate through a pull request when
+	// the repository has a GitHub-based remote.
+	for _, tc := range []struct {
+		key            string
+		branchFragment string
+	}{
+		{"feature-implementation", "feature/<feature-id>"},
+		{"feature-revision", "feature/<root-feature-id>"},
+	} {
+		def, _, err := workflows.Load(tc.key, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		impl := def.Step("implement")
+		if impl == nil {
+			t.Fatalf("%s: implement step missing", tc.key)
+		}
+		for _, want := range []string{"not the canonical branch", tc.branchFragment} {
+			if !strings.Contains(impl.Instructions, want) {
+				t.Errorf("%s implement must mention %q", tc.key, want)
+			}
+		}
+		closeout := def.Step("close")
+		if closeout == nil {
+			closeout = def.Step("verify-closeout")
+		}
+		if closeout == nil {
+			t.Fatalf("%s: close step missing", tc.key)
+		}
+		for _, want := range []string{"remote pointing at GitHub", "pull request", "fast-forward merge"} {
+			if !strings.Contains(closeout.Instructions, want) {
+				t.Errorf("%s %s must mention %q", tc.key, closeout.ID, want)
+			}
+		}
+	}
+}
+
 func TestShippedInstructionsAreComplete(t *testing.T) {
 	// The project-definition architecture step must demand both documents
 	// and their digests (plan section 6), in every shipped version.

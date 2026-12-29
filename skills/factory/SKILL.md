@@ -215,15 +215,21 @@ Steps: `define` → `plan` → `implement` → `verify` → `close`.
 - `plan`: write the plan under the runs directory, register it with
   `save_checkpoint` (kind `plan`), and it must mention every acceptance
   criterion; submit with the canonical commit.
-- `implement`: work in the run's worktree/branch; checkpoint the working
-  SHA; submit it exactly as checkpointed.
+- `implement`: work in the run's worktree on a branch that is not the
+  canonical branch — keep the current branch when it already is one,
+  otherwise create `feature/<feature-id>` from the pinned canonical commit
+  first; checkpoint the branch name with the working SHA and submit it
+  exactly as checkpointed.
 - `verify`: run the criterion tests at a clean commit; record every
   criterion outcome (pass/fail/manual) with evidence; the verified commit
   must resolve.
-- `close`: integrate onto the canonical branch first, then publish the
-  delivery record and the feature's status update in one change set, and
-  submit with that operation. Stale evidence is refused: a newer accepted
-  spec blocks the closeout.
+- `close`: integrate onto the canonical branch first — in a repository
+  with a remote pointing at GitHub, push the feature branch and raise a
+  pull request (`gh pr create`) merging it into the canonical branch; the
+  PR merge is the integration — otherwise integrate by ordinary
+  fast-forward merge. Then publish the delivery record and the feature's
+  status update in one change set, and submit with that operation. Stale
+  evidence is refused: a newer accepted spec blocks the closeout.
 
 ### Retrofitted catalogs
 
@@ -299,15 +305,21 @@ Steps: `select-baseline` → `revise-root-spec` → `impact-search` →
   every affected feature and every acceptance criterion (including
   at-risk existing ones), checkpoint it under the runs directory, and
   submit the plan digest and affected IDs.
-- `implement`: one integration worktree and branch per run; bring
+- `implement`: one integration worktree and branch per run, always a
+  branch that is not the canonical branch — keep the current branch when
+  it already is one, otherwise create `feature/<root-feature-id>`; bring
   transferred commits in by ordinary reviewed Git integration; record
   conflicts as blockers.
 - `verify-closeout`: run feature and cross-feature tests at the same
   integration SHA. A failed feature keeps the whole change set open (pause
-  with a verification blocker). Once integrated, publish one delivery
-  record plus all implemented status updates in one change set and submit.
-  Stale evidence — a newer accepted spec for any delivered feature — can
-  never advance a feature; replan instead.
+  with a verification blocker). Integrate onto the canonical branch — in a
+  repository with a remote pointing at GitHub, push the branch and raise a
+  pull request (`gh pr create`) merging it into the canonical branch, the
+  PR merge being the integration; otherwise fast-forward merge. Once
+  integrated, publish one delivery record plus all implemented status
+  updates in one change set and submit. Stale evidence — a newer accepted
+  spec for any delivered feature — can never advance a feature; replan
+  instead.
 
 ## Publications
 
@@ -407,7 +419,10 @@ Every call below carries the worktree root as its `repo` argument.
 7. Show the owner the diffs; `propose_change` + `confirm_publication` for
    all revised specs; submit `publish-specs`; `ack_write`.
 8. Checkpoint the coordinated plan; submit `coordinated-plan`.
-9. Implement on the run's branch; checkpoint; submit `implement`.
-10. Verify at the integration SHA; publish delivery + status updates in one
-    change set; submit `verify-closeout`; `ack_write`. The delivered
-    features vanish from the unimplemented list.
+9. Implement on the run's feature branch (`feature/F-a`, created when the
+   worktree sat on the canonical branch); checkpoint; submit `implement`.
+10. Verify at the integration SHA; integrate onto canonical through the
+    GitHub pull request (fast-forward merge when there is no GitHub
+    remote); publish delivery + status updates in one change set; submit
+    `verify-closeout`; `ack_write`. The delivered features vanish from the
+    unimplemented list.

@@ -114,11 +114,14 @@ steps:
   - id: implement
     title: Implement the coordinated plan
     instructions: |
-      Default to one integration worktree and branch per revision run. Bring
-      any explicitly transferred commits onto that branch by ordinary
-      reviewed Git integration. Record conflicts as blockers. Run tests for
-      each covered feature. A newly discovered behavioral impact sends the
-      run back to impact search, publishes the additional accepted spec
+      Default to one integration worktree and branch per revision run. Code
+      changes always happen on a branch that is not the canonical branch:
+      when the worktree is already on such a branch, keep using it;
+      otherwise create feature/<root-feature-id> first. Bring any
+      explicitly transferred commits onto that branch by ordinary reviewed
+      Git integration. Record conflicts as blockers. Run tests for each
+      covered feature. A newly discovered behavioral impact sends the run
+      back to impact search, publishes the additional accepted spec
       revisions, and invalidates the prior plan and affected evidence.
     required_outputs:
       - working_sha
@@ -129,7 +132,11 @@ steps:
       Run feature-specific and cross-feature integration tests at the same
       integration SHA. Before closure, refresh canonical context and compare
       each pinned revision with the current one. A failed feature keeps the
-      whole change set open. Once integrated, publish one delivery record
+      whole change set open. Integrate the branch onto the canonical branch:
+      when the repository has a remote pointing at GitHub, push the branch
+      and raise a pull request merging it into the canonical branch; the PR
+      merge is the integration. Otherwise integrate by ordinary
+      fast-forward merge. Once integrated, publish one delivery record
       with feature IDs, revisions, criterion evidence and decision
       references, plus all required implemented status updates in one Git
       commit. Add repair evidence for implementation-only items. Replaying

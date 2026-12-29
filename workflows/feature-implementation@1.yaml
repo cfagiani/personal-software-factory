@@ -3,9 +3,11 @@ version: 1
 title: Feature implementation
 description: >
   Define, plan, implement, verify and close one feature against the
-  accepted catalog. Verification happens at a clean code commit and the
-  feature becomes implemented only after the verified commit is reachable
-  from the canonical branch and a closeout record is published.
+  accepted catalog. Changes always happen on a feature branch and, in a
+  GitHub-backed repository, integrate through a pull request.
+  Verification happens at a clean code commit and the feature becomes
+  implemented only after the verified commit is reachable from the
+  canonical branch and a closeout record is published.
 steps:
   - id: define
     title: Define the feature
@@ -35,6 +37,10 @@ steps:
     title: Implement the feature
     instructions: |
       Claim the feature and worktree, edit code, run tests and checkpoint.
+      Code changes always happen on a branch: when the worktree is already
+      on a branch that is not the canonical branch, keep using it;
+      otherwise create feature/<feature-id> from the pinned canonical
+      commit first. Checkpoint the branch name with the working SHA.
       Re-evaluate context when the actual changed paths introduce another
       component. If the worker discovers a required change to another
       feature's spec, checkpoint the implementation and hand off to a
@@ -57,13 +63,18 @@ steps:
   - id: close
     title: Close the feature
     instructions: |
-      Publish the delivery record and front-matter update in one Git commit
-      after verifying the code is on the canonical branch. Set
-      implemented_revision to the pinned spec_revision. Reject a closeout if
-      a newer specification was accepted. Until publication, report
-      "verified, awaiting integration/publication" as run progress. Keep
-      catalog status fully-specified or revised. Resume and acknowledge
-      outstanding writes before deleting temporary work.
+      Integrate the feature branch onto the canonical branch: when the
+      repository has a remote pointing at GitHub, push the branch and
+      raise a pull request merging it into the canonical branch; the PR
+      merge is the integration. Otherwise integrate by ordinary
+      fast-forward merge. Publish the delivery record and front-matter
+      update in one Git commit after verifying the code is on the
+      canonical branch. Set implemented_revision to the pinned
+      spec_revision. Reject a closeout if a newer specification was
+      accepted. Until publication, report "verified, awaiting
+      integration/publication" as run progress. Keep catalog status
+      fully-specified or revised. Resume and acknowledge outstanding
+      writes before deleting temporary work.
     required_outputs:
       - delivery_change_id
       - implemented_revision

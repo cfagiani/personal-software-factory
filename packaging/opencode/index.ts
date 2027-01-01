@@ -26,7 +26,7 @@ export default Plugin.define({
     if (!skill.description) throw new Error("factory: skill description missing")
 
     await ctx.mcp.transform((editor) => {
-      editor.set("factory", { type: "local", command: [root + "server/factory-mcp"] })
+      editor.set("factory", { type: "local", command: [root + "server/factory-mcp"], cwd: "~", pool: true })
     })
 
     await ctx.skill.transform((editor) => {
